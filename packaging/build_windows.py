@@ -69,6 +69,7 @@ subprocess.run([str(csc),'/nologo','/target:winexe','/reference:System.Windows.F
 subprocess.run([str(csc),'/nologo','/target:exe','/out:'+str(tools/'yt-dlp.exe'),str(ROOT/'windows-app/ToolLauncher.cs')],check=True)
 shutil.copy2(ROOT/'packaging/smoke_windows.py',R/'smoke_windows.py')
 shutil.copytree(ROOT/'docs',R/'docs',dirs_exist_ok=True)
+shutil.copy2(ROOT/'macos-app/使用说明.html',R/'docs/使用说明.html')
 shutil.copy2(ROOT/'THIRD_PARTY_NOTICES.md',R/'THIRD_PARTY_NOTICES.md')
 (R/'provenance.json').write_text(json.dumps(provenance,indent=2))
 iscc=Path(os.environ.get('ISCC',r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'))
