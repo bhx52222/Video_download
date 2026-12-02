@@ -15,15 +15,21 @@
 - 补全 Windows 多路径浏览器探测（含用户级 `%LOCALAPPDATA%` Chrome/Edge），并在作品不可访问或图文无视频流时提前中止等待。
 - Windows 界面新增「抖音直连（代理不可用时）」选项，仅对本次抖音请求生效，不修改系统代理。
 
-### 3. Windows 免费内置 `aria2` 备用链路
-- Windows 端以内置 `aria2` 替代 IDM，仅传输已解析的单文件直链。
-- 优先使用包内 `ffprobe` 校验媒体；取消或失败时清理临时文件，导入成功后释放 `.external-aria2` 临时视频副本。
+### 3. Windows 免费内置 `aria2`（支持 YouTube DASH 混流）与播放列表弹窗
+- Windows 端以内置 `aria2` 替代 IDM，移除废弃 `idm_bridge.py` / `test_idm.py`。
+- `aria2_bridge.py` 支持单文件与 YouTube DASH 分离流（视频轨 + 音频轨分别下载后调用包内 `ffmpeg` 无损混流），优先使用包内 `ffprobe` 校验媒体，取消或失败自动清理临时文件，导入成功后释放 `.external-aria2` 临时视频副本。
+- Windows 界面 (`Shiying.cs`) 补齐播放列表/合集探测与勾选弹窗，并对齐 macOS 新增抽帧精度与视频切片下拉。
+
+### 4. 统一短网址、结构化文字导出与精细化视频切片
+- **统一短网址**（`vx_shortlink.py`）：全平台短链（`b23.tv`、`v.douyin.com`、`xhslink.com`、`t.cn`、`v.kuaishou.com`、`youtu.be`、`vt/vm.tiktok.com`）白名单安全展开与规范化，防恶意跳转与 SSRF；抖音备用解析新增多 CDN 候选容错重试；macOS 界面补齐「抖音直连（代理不可用时）」选项。
+- **结构化文字导出**（`vx_text.py`）：在保留原始 `subs/transcript.srt` 基础上，自动产出自然分段 `notes/transcript.txt`、带元数据与时间戳的 `notes/transcript.md` 和结构化 `notes/transcript.json`（可通过 `--text-format` 控制）。
+- **精细化抽帧与视频切片**（`vx_slice.py`）：抽帧新增 4 档精细度预设（`coarse` 30s / `standard` 15s / `fine` 5s / `ultra` 2s）、最小间隔去重、最大帧数与缩放宽度；新增 4 种视频切片模式（`range` 指定时间段、`fixed` 定长、`scene` 场景分镜、`subtitle` 字幕语义停顿），支持无损快切与 `--slice-accurate` 帧级重编码，输出 `clips/*.mp4` 与 `clips/clips.json`。
 
 ## 验证状态
 
 ### 自动化与主源码回归（2026-12-02）
-- 全部 17 项回归测试（含 `test_douyin.py`、`test_aria2.py`、`test_playlist.py`、`test_app.py`、`test_process_cancel.py` 等）在独立包内置 Python 环境中通过（`17/17 PASS`）。
-- `macos-app/check_backend.py` 主源码与 App 快照逐字节哈希校验通过。
+- 统一测试入口 `python3 scripts/run_tests.py` 全量通过：涵盖 18 项 Python 回归测试（含 `test_shortlink.py`、`test_text_and_slice.py`、`test_douyin.py`、`test_aria2.py`、`test_playlist.py`、`test_app.py` 等）、`macos-app/check_backend.py` 17 个核心文件逐字节哈希校验，以及 Swift `test_links.swift` 编译运行测试。
+- Swift 编译零警告（已清理 `App.swift` 未使用变量）。
 
 ### 历史实测记录（沿用 1.5.1 及 11–12 月实测）
 - **播放列表（2026-11-04）**：YouTube 10 条列表整表、勾选、续跑与单条链接真实下载通过；B 站合集（61 条）与分P（2 条）清单识别通过，**尚未完成 B 站列表真实下载验收**；App 选择窗口经程序驱动检查，尚未人工点按验收。

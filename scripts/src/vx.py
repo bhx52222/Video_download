@@ -797,15 +797,17 @@ def transcribe(wav, lang, engine):
 
 # ---------------------------------------------------------------- 抽帧
 
-def extract_frames(video, fdir, interval=15, scene=0.30):
+def extract_frames(video, fdir, interval=15, scene=0.30, min_gap=1.0, max_frames=None, frame_width=None):
+    from vx_slice import filter_frame_timestamps
     fdir.mkdir(parents=True, exist_ok=True)
     tmp = fdir / "_tmp"; tmp.mkdir(exist_ok=True)
-    times = {}
+    scale_suffix = f",scale='min(iw,{int(frame_width)}):-2'" if frame_width else ""
+    candidates = []
     # 第一趟：场景切换。用 metadata=print 把每帧的 pts_time 落到文件里，
     # 否则只有序号，对不回时间轴。
     meta_txt = tmp / "scenes.txt"
     run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video),
-         "-vf", f"select='gt(scene,{scene})',metadata=print:file={meta_txt}",
+         "-vf", f"select='gt(scene,{scene})',metadata=print:file={meta_txt}{scale_suffix}",
          "-vsync", "vfr", str(tmp / "sc_%05d.jpg")])
     pts = []
     if meta_txt.exists():
@@ -814,25 +816,31 @@ def extract_frames(video, fdir, interval=15, scene=0.30):
             if m:
                 pts.append(float(m.group(1)))
     for i, f in enumerate(sorted(tmp.glob("sc_*.jpg"))):
-        t = pts[i] if i < len(pts) else i * interval
-        times[round(t)] = ("scene", f)
+        t = pts[i] if i < len(pts) else float(i * interval)
+        candidates.append((t, "scene", f))
     # 第二趟：固定间隔保底，防止长镜头静态画面整段漏掉
     run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video),
-         "-vf", f"fps=1/{interval}", "-vsync", "vfr", str(tmp / "iv_%05d.jpg")])
+         "-vf", f"fps=1/{interval}{scale_suffix}", "-vsync", "vfr", str(tmp / "iv_%05d.jpg")])
     for i, f in enumerate(sorted(tmp.glob("iv_*.jpg"))):
-        t = round(i * interval)
-        times.setdefault(t, ("interval", f))
-    if not times:
+        t = float(i * interval)
+        candidates.append((t, "interval", f))
+    kept = filter_frame_timestamps(candidates, min_gap=min_gap, max_frames=max_frames)
+    if not kept:
         first = tmp / "first.jpg"
-        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video),
+        vf = ["-vf", f"scale='min(iw,{int(frame_width)}):-2'"] if frame_width else []
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), *vf,
              "-frames:v", "1", str(first)])
         if first.exists():
-            times[0] = ("first", first)
+            kept = [(0.0, "first", first)]
     out = []
-    for t in sorted(times):
-        kind, src = times[t]
-        dst = fdir / f"t{t:06d}_{kind}.jpg"
-        shutil.move(str(src), str(dst)); out.append((t, dst))
+    seen_sec = set()
+    for t, kind, src in kept:
+        sec = round(t)
+        while sec in seen_sec:
+            sec += 1
+        seen_sec.add(sec)
+        dst = fdir / f"t{sec:06d}_{kind}.jpg"
+        shutil.move(str(src), str(dst)); out.append((sec, dst))
     shutil.rmtree(tmp, ignore_errors=True)
     return out
 
@@ -1212,21 +1220,82 @@ def ocr_status(rows):
     return "too_thin" if _ocr_too_thin(rows) else "recognized"
 
 
+def _frame_profile_from_args(args):
+    from vx_slice import resolve_frame_profile
+    precision = getattr(args, "frame_precision", "standard")
+    raw_interval = getattr(args, "interval", None)
+    # Only override preset interval if user explicitly changed it from default 15 or precision is standard.
+    interval = raw_interval if (precision == "standard" or raw_interval not in (None, 15)) else None
+    return resolve_frame_profile(
+        precision=precision,
+        interval=interval,
+        scene=getattr(args, "scene_threshold", None),
+        min_gap=getattr(args, "min_frame_gap", None),
+        max_frames=getattr(args, "max_frames", None),
+        frame_width=getattr(args, "frame_width", None),
+    )
+
+
+def _export_structured_text(srt_path, outdir, meta, args):
+    fmt = getattr(args, "text_format", "all")
+    if fmt == "srt" or not srt_path or not Path(srt_path).is_file():
+        return
+    try:
+        from vx_text import export_text_artifacts
+        res = export_text_artifacts(srt_path, outdir, meta=meta, fmt=fmt)
+        if res["files"]:
+            meta["text"]["exports"] = sorted(res["files"].keys())
+            meta["text"]["paragraphs"] = res["stats"]["paragraphs"]
+            meta["text"]["chars"] = res["stats"]["chars"]
+            log(f"文字导出完成（{', '.join(sorted(res['files'].keys()))}，{res['stats']['chars']} 字 / {res['stats']['paragraphs']} 段）→ notes/", "✓")
+    except Exception as e:
+        log(f"结构化文字导出失败：{e}", "!")
+
+
+def _maybe_slice_video(video, outdir, meta, args, srt_path=None):
+    mode = getattr(args, "slice_mode", "none") or "none"
+    if mode == "none":
+        return
+    from vx_slice import slice_video
+    log(f"开始视频切片（模式：{mode}，{'精准重编码' if getattr(args, 'slice_accurate', False) else '无损快切'}）…")
+    clips = slice_video(
+        video,
+        outdir,
+        mode=mode,
+        ranges=getattr(args, "slice_ranges", None),
+        chunk_sec=getattr(args, "slice_duration", 60.0),
+        overlap_sec=getattr(args, "slice_overlap", 0.0),
+        scene_threshold=getattr(args, "scene_threshold", None) or 0.30,
+        pause_gap=getattr(args, "slice_pause", 2.0),
+        min_sec=getattr(args, "slice_min_sec", 5.0),
+        max_sec=getattr(args, "slice_max_sec", 120.0),
+        accurate=bool(getattr(args, "slice_accurate", False)),
+        srt_path=srt_path,
+    )
+    meta["clips"] = {"mode": mode, "count": len(clips), "accurate": bool(getattr(args, "slice_accurate", False))}
+    log(f"视频切片完成：共 {len(clips)} 段 → {outdir / 'clips'}", "✓")
+
+
 def finish_visual_pipeline(meta, outdir, video, args, lib, reason):
     """无音轨/无转写结果也保留可审阅画面，不伪造口播文本。"""
     log(reason + "，转入画面/OCR 处理", "!")
+    fprof = _frame_profile_from_args(args)
     if args.force and not args.no_frames:
         # 帧是派生数据，重抽几乎不花钱。不清掉的话 --interval 在重跑时
         # 完全不生效——实测同一条视频前后两次 --dual，一次 9 帧一次 1 帧，
         # OCR 结果天差地别，而输出里没有任何迹象表明帧没重抽。
         old_frames = sorted((outdir / "frames").glob("t*.jpg"))
         if old_frames:
-            log(f"--force：清掉旧的 {len(old_frames)} 帧重抽（间隔 {args.interval}s）", "↻")
+            log(f"--force：清掉旧的 {len(old_frames)} 帧重抽（档位 {fprof['precision']}，间隔 {fprof['interval']}s）", "↻")
             for f in old_frames:
                 f.unlink()
     frames = sorted((outdir / "frames").glob("t*.jpg"))
     if not frames and not args.no_frames:
-        frames = [p for _, p in extract_frames(video, outdir / "frames", interval=args.interval)]
+        frames = [p for _, p in extract_frames(
+            video, outdir / "frames",
+            interval=fprof["interval"], scene=fprof["scene"],
+            min_gap=fprof["min_gap"], max_frames=fprof["max_frames"], frame_width=fprof["frame_width"],
+        )]
     pairs = [(int(re.search(r"t(\d+)_", p.name).group(1)), p) for p in frames]
     rows = ocr_frames(pairs, getattr(args, "ocr_roi", None)) if pairs else None
     status = ocr_status(rows) if pairs else "not_run"
@@ -1241,6 +1310,8 @@ def finish_visual_pipeline(meta, outdir, video, args, lib, reason):
     if segs:
         write_srt(segs, outdir / "subs" / "transcript_ocr.srt")
         write_srt(segs, outdir / "subs" / "transcript.srt")
+        _export_structured_text(outdir / "subs" / "transcript.srt", outdir, meta, args)
+    _maybe_slice_video(video, outdir, meta, args, srt_path=(outdir / "subs" / "transcript.srt") if segs else None)
     meta["capture"]["evidence"] = "待核对"
     meta["notes"] = (meta.get("notes", "") + " " + reason +
         "。OCR 来自抽样画面，时间戳是采样位置，不能代表逐字字幕或完整内容；需对照视频核对。").strip()
@@ -1269,6 +1340,7 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
             meta["duration_sec"], _ = probe_local(video)
         meta["text"].update(source="none", quality="not_requested", verification="not_requested")
         meta["notes"] = (meta.get("notes", "") + " 仅下载，未请求转写或 OCR。").strip()
+        _maybe_slice_video(video, outdir, meta, args, srt_path=None)
         (outdir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         append_index(lib, meta, outdir)
         (outdir / ".downloaded").write_text(datetime.now().isoformat(), encoding="utf-8")
@@ -1360,19 +1432,24 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
         log(f"字幕已存在（{n} 条），跳过转写", "↷")
 
     # 抽帧
+    fprof = _frame_profile_from_args(args)
     if args.force and not args.no_frames:
         # 帧是派生数据，重抽几乎不花钱。不清掉的话 --interval 在重跑时
         # 完全不生效——实测同一条视频前后两次 --dual，一次 9 帧一次 1 帧，
         # OCR 结果天差地别，而输出里没有任何迹象表明帧没重抽。
         old_frames = sorted((outdir / "frames").glob("t*.jpg"))
         if old_frames:
-            log(f"--force：清掉旧的 {len(old_frames)} 帧重抽（间隔 {args.interval}s）", "↻")
+            log(f"--force：清掉旧的 {len(old_frames)} 帧重抽（档位 {fprof['precision']}，间隔 {fprof['interval']}s）", "↻")
             for f in old_frames:
                 f.unlink()
     frames = sorted((outdir / "frames").glob("t*.jpg"))
     if not frames and not args.no_frames:
-        log("抽帧中（场景切换 + 固定间隔保底）…")
-        fr = extract_frames(video, outdir / "frames", interval=args.interval)
+        log(f"抽帧中（档位 {fprof['precision']}：场景阈值 {fprof['scene']} + 间隔 {fprof['interval']}s 保底）…")
+        fr = extract_frames(
+            video, outdir / "frames",
+            interval=fprof["interval"], scene=fprof["scene"],
+            min_gap=fprof["min_gap"], max_frames=fprof["max_frames"], frame_width=fprof["frame_width"],
+        )
         frames = [p for _, p in fr]
         log(f"抽出 {len(frames)} 帧")
     frame_pairs = [(int(re.search(r"t(\d+)_", p.name).group(1)), p) for p in frames]
@@ -1419,6 +1496,9 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
         meta["text"]["verification"] = "unreviewed"
         if meta["capture"].get("evidence") == "一手":
             meta["capture"]["evidence"] = "原始媒体一手；机器文本待核对"
+    if final_srt.exists():
+        _export_structured_text(final_srt, outdir, meta, args)
+    _maybe_slice_video(video, outdir, meta, args, srt_path=final_srt if final_srt.exists() else None)
     (outdir / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     append_index(lib, meta, outdir)
@@ -1625,6 +1705,14 @@ def process(url, args):
     if not re.match(r"^[a-z]+://", url) and Path(url).expanduser().exists():
         return process_local(url, args, lib)
     print(f"\n\033[1m▶ {url}\033[0m")
+    # 统一短网址安全展开（全平台短链白名单校验，展开失败不阻断原流程）
+    from vx_shortlink import expand_url_safe
+    expanded, changed, expand_err = expand_url_safe(url, direct=(os.environ.get("SHIYING_DOUYIN_DIRECT") == "1"))
+    if changed:
+        log(f"短链已展开 → {expanded}")
+        url = expanded
+    elif expand_err:
+        log(f"短链预展开未完成（将继续常规解析）：{expand_err}", "!")
     platform = platform_of(url)
 
     if platform == "wxarticle":
@@ -1787,15 +1875,20 @@ def process(url, args):
     if video is not None:
         log("复用已有媒体；本次不重新下载", "↷")
     if video is None:
-        direct = raw.get("_vx_play_url")
-        if direct:
+        direct_candidates = raw.get("_vx_play_urls") or ([raw.get("_vx_play_url")] if raw.get("_vx_play_url") else [])
+        if direct_candidates:
             log("用接口给的直链下载（yt-dlp 解析不了这条）…")
             dest = outdir / "media" / f"{meta['video_id']}.mp4"
             direct_options = {'direct_network': True} if raw.get('_vx_direct_network') else {}
-            okd, why = download_direct(direct, dest, referer=raw.get("_vx_referer") or url, user_agent=raw.get("_vx_user_agent"), **direct_options)
-            if okd:
-                log(f"直链下载完成 {dest.name}")
-            else:
+            okd, why = False, ""
+            for idx_u, cand_url in enumerate(direct_candidates, 1):
+                okd, why = download_direct(cand_url, dest, referer=raw.get("_vx_referer") or url, user_agent=raw.get("_vx_user_agent"), **direct_options)
+                if okd:
+                    log(f"直链下载完成 {dest.name}" + (f"（第 {idx_u} 条候选地址）" if idx_u > 1 else ""))
+                    break
+                if idx_u < len(direct_candidates):
+                    log(f"第 {idx_u} 条直链失败（{why}），尝试下一条候选 CDN…", "↻")
+            if not okd:
                 log(f"直链下载失败：{why}", "!")
                 if raw.get("extractor") in ("tikwm", "kuaishou-public-page", "douyin-browser"):
                     return "failed"
@@ -1873,6 +1966,23 @@ def main():
     ap.add_argument("--tool", help="采集工具，写进 meta.capture.tool")
     ap.add_argument("--sleep", type=float, default=3, help="批量条目之间的等待秒数，默认 3")
     ap.add_argument("--dry-run", action="store_true", help="只探元数据不下载")
+    ap.add_argument("--text-format", choices=["all", "srt", "md", "txt", "json"], default="all",
+                    help="文字导出格式（默认 all：同时导出 notes/transcript.txt/.md/.json）")
+    ap.add_argument("--frame-precision", choices=["coarse", "standard", "fine", "ultra"], default="standard",
+                    help="抽帧精细度档位（coarse/standard/fine/ultra，默认 standard）")
+    ap.add_argument("--scene-threshold", type=float, default=None, help="覆盖场景切换检测阈值（0.01-0.99）")
+    ap.add_argument("--min-frame-gap", type=float, default=None, help="抽帧最小时间间隔（秒），用于近邻去重")
+    ap.add_argument("--max-frames", type=int, default=None, help="抽帧数量上限（超限时均匀采样）")
+    ap.add_argument("--frame-width", type=int, default=None, help="抽帧最大宽度像素（按比例缩放）")
+    ap.add_argument("--slice-mode", choices=["none", "range", "fixed", "scene", "subtitle"], default="none",
+                    help="视频切片模式：none 不切片 / range 指定时间段 / fixed 定长 / scene 按场景 / subtitle 按字幕语义")
+    ap.add_argument("--slice-ranges", default=None, help="range 模式时间段，如 00:10-00:45,01:20-02:00")
+    ap.add_argument("--slice-duration", type=float, default=60.0, help="fixed/subtitle 模式目标切片时长（秒）")
+    ap.add_argument("--slice-overlap", type=float, default=0.0, help="fixed 模式相邻切片重叠秒数")
+    ap.add_argument("--slice-min-sec", type=float, default=5.0, help="scene/subtitle 模式最短切片时长（秒）")
+    ap.add_argument("--slice-max-sec", type=float, default=120.0, help="scene/subtitle 模式最长切片时长（秒）")
+    ap.add_argument("--slice-pause", type=float, default=2.0, help="subtitle 模式句间停顿切分阈值（秒）")
+    ap.add_argument("--slice-accurate", action="store_true", help="使用帧级重编码精准切片（默认无损快切）")
     ap.add_argument("--playlist-show", action="store_true", help="只列出播放列表或合集的标题清单，不下载")
     ap.add_argument("--playlist", metavar="all|1,3-5",
                     help="按列表下载：all 或序号。序号命名、写 index.csv、断点续跑；选中 5 条及以上走批量档")

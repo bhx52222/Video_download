@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 
 class Shiying : Form {
     TextBox input=new TextBox(), log=new TextBox(), folder=new TextBox();
-    ComboBox mode=new ComboBox(), quality=new ComboBox(), cookies=new ComboBox(), strategy=new ComboBox(), language=new ComboBox();
+    ComboBox mode=new ComboBox(), quality=new ComboBox(), cookies=new ComboBox(), strategy=new ComboBox(), language=new ComboBox(), framePrecision=new ComboBox(), sliceMode=new ComboBox();
     CheckBox force=new CheckBox(), redownload=new CheckBox(), collect=new CheckBox(), tikwm=new CheckBox(), douyinDirect=new CheckBox();
     Button start=new Button(), cancel=new Button(); Process running;
     string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"resources");
@@ -33,6 +33,8 @@ class Shiying : Form {
         var opts=new FlowLayoutPanel(){AutoSize=true,Dock=DockStyle.Fill};panel.Controls.Add(opts);
         Setup(opts,mode,new[]{"仅下载","下载并转写","下载、转写和 OCR"});Setup(opts,quality,new[]{"720p","1080p","2160p"});quality.SelectedIndex=1;
         Setup(opts,strategy,new[]{"内核下载","失败后用 aria2","直接用 aria2"});Setup(opts,cookies,new[]{"Edge、Chrome","Chrome、Edge","Edge","Chrome","不使用登录态"});Setup(opts,language,new[]{"自动语种","中文","英文"});
+        Setup(opts,framePrecision,new[]{"标准抽帧(15s)","粗略抽帧(30s)","精细抽帧(5s)","超精细(2s)"});
+        Setup(opts,sliceMode,new[]{"不切片","定长切片(60s)","按场景切片","按字幕语义切片"});
         var flags=new FlowLayoutPanel(){AutoSize=true,Dock=DockStyle.Fill};panel.Controls.Add(flags);
         force.Text="重新处理";redownload.Text="重新下载并备份旧媒体";tikwm.Text="TikWM 第三方备用";
         douyinDirect.Text="抖音直连（代理不可用时）";
@@ -66,13 +68,39 @@ class Shiying : Form {
     }
     async Task Run(){
         if(running!=null)return;log.Clear();
-        var payload=new Dictionary<string,object>{{"text",input.Text},{"folder",folder.Text},{"mode",mode.SelectedIndex},{"max_res",new[]{720,1080,2160}[quality.SelectedIndex]},{"cookies",new[]{"edge,chrome","chrome,edge","edge","chrome","none"}[cookies.SelectedIndex]},{"youtube_backend",new[]{"core","auto","aria2"}[strategy.SelectedIndex]},{"language",new[]{"auto","zh","en"}[language.SelectedIndex]},{"force",force.Checked},{"redownload",redownload.Checked},{"douyin_direct",douyinDirect.Checked},{"tiktok",tikwm.Checked?"auto":"direct"}};
+        var basePayload=new Dictionary<string,object>{{"text",input.Text},{"folder",folder.Text},{"mode",mode.SelectedIndex},{"max_res",new[]{720,1080,2160}[quality.SelectedIndex]},{"cookies",new[]{"edge,chrome","chrome,edge","edge","chrome","none"}[cookies.SelectedIndex]},{"youtube_backend",new[]{"core","auto","aria2"}[strategy.SelectedIndex]},{"language",new[]{"auto","zh","en"}[language.SelectedIndex]},{"force",force.Checked},{"redownload",redownload.Checked},{"douyin_direct",douyinDirect.Checked},{"tiktok",tikwm.Checked?"auto":"direct"},{"frame_precision",new[]{"standard","coarse","fine","ultra"}[framePrecision.SelectedIndex]},{"slice_mode",new[]{"none","fixed","scene","subtitle"}[sliceMode.SelectedIndex]}};
         try{
-            var psi=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-X utf8 -B -u "+Quote(Path.Combine(root,"runner.py"))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=root};
-            psi.EnvironmentVariables["PYTHONUTF8"]="1";psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"]="1";
-            running=new Process(){StartInfo=psi};running.OutputDataReceived+=(s,e)=>Print(e.Data);running.ErrorDataReceived+=(s,e)=>Print(e.Data);running.Start();running.BeginOutputReadLine();running.BeginErrorReadLine();running.StandardInput.Write(json.Serialize(payload));running.StandardInput.Close();start.Enabled=false;cancel.Enabled=true;
-            var proc=running;await Task.Run(()=>proc.WaitForExit());Print("任务进程退出码："+proc.ExitCode);
+            start.Enabled=false;cancel.Enabled=true;
+            // 先探测是否包含播放列表或合集
+            var probePayload=new Dictionary<string,object>(basePayload);probePayload["action"]="probe";
+            string marker="@@VX_PLAYLISTS@@";string probeJson=null;
+            var probeCode=await RunRunner(probePayload,line=>{if(line!=null&&line.StartsWith(marker))probeJson=line.Substring(marker.Length);else Print(line);});
+            if(probeCode==130){Print("已取消。");return;}
+            var chosen=new List<object>();
+            if(!string.IsNullOrEmpty(probeJson)){
+                var found=json.Deserialize<List<object>>(probeJson);
+                if(found!=null&&found.Count>0){
+                    foreach(Dictionary<string,object> item in found){
+                        var picked=PlaylistDialog.Pick(this,item);
+                        if(picked==null){Print("已取消列表下载。");return;}
+                        chosen.Add(picked);
+                    }
+                }
+            }
+            basePayload["playlists"]=chosen;
+            var exitCode=await RunRunner(basePayload,Print);
+            Print("任务进程退出码："+exitCode);
         }catch(Exception e){Print(e.Message);}finally{running=null;start.Enabled=true;cancel.Enabled=false;}
+    }
+    async Task<int> RunRunner(Dictionary<string,object> payload,Action<string> onLine){
+        var psi=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-X utf8 -B -u "+Quote(Path.Combine(root,"runner.py"))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=root};
+        psi.EnvironmentVariables["PYTHONUTF8"]="1";psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"]="1";
+        running=new Process(){StartInfo=psi};
+        running.OutputDataReceived+=(s,e)=>{if(e.Data!=null)onLine(e.Data);};
+        running.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Print(e.Data);};
+        running.Start();running.BeginOutputReadLine();running.BeginErrorReadLine();
+        running.StandardInput.Write(json.Serialize(payload));running.StandardInput.Close();
+        var proc=running;await Task.Run(()=>proc.WaitForExit());return proc.ExitCode;
     }
     void Print(string s){if(s==null||IsDisposed)return;BeginInvoke(new Action(()=>log.AppendText(s+Environment.NewLine)));}
     void Stop(){if(running==null)return;try{Process.Start(new ProcessStartInfo("taskkill.exe","/PID "+running.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true}).WaitForExit();Print("已取消拾影处理。");}catch{}}
@@ -90,4 +118,39 @@ class WxWindow:Form {
     void StopService(){if(service!=null&&!service.HasExited)Process.Start(new ProcessStartInfo("taskkill.exe","/PID "+service.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true}).WaitForExit();}
     ProcessStartInfo Info(string args,bool capture){return new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-X utf8 -B "+Shiying.Quote(Path.Combine(root,"wx_bridge.py"))+" "+args) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=capture,RedirectStandardError=capture,StandardOutputEncoding=capture?Encoding.UTF8:null,WorkingDirectory=root};}
     async Task<string> Call(string args){try{return await Task.Run(()=>{using(var p=Process.Start(Info(" "+args,true))){string s=p.StandardOutput.ReadToEnd();string e=p.StandardError.ReadToEnd();p.WaitForExit();return s.Length>0?s:e;}});}catch(Exception e){return e.Message;}}
+}
+class PlaylistDialog {
+    public static Dictionary<string,object> Pick(IWin32Window owner, Dictionary<string,object> info){
+        var entries=info.ContainsKey("entries")?(System.Collections.IList)info["entries"]:new List<object>();
+        string title=info.ContainsKey("title")?Convert.ToString(info["title"]):"播放列表";
+        bool hasCurrent=info.ContainsKey("current_url")&&!string.IsNullOrEmpty(Convert.ToString(info["current_url"]));
+        using(var dlg=new Form(){Text="发现播放列表 / 合集",Width=640,Height=500,StartPosition=FormStartPosition.CenterParent}){
+            var layout=new TableLayoutPanel(){Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(10)};dlg.Controls.Add(layout);
+            layout.Controls.Add(new Label(){Text=title+"（共 "+entries.Count+" 条）— 勾选需要下载的条目：",AutoSize=true});
+            var list=new CheckedListBox(){Dock=DockStyle.Fill,CheckOnClick=true};
+            var idxs=new List<int>();
+            foreach(Dictionary<string,object> e in entries){
+                int idx=Convert.ToInt32(e["index"]);idxs.Add(idx);
+                list.Items.Add(idx+". "+Convert.ToString(e["title"]),true);
+            }
+            layout.Controls.Add(list);
+            var bar=new FlowLayoutPanel(){Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};layout.Controls.Add(bar);
+            Dictionary<string,object> result=null;
+            var btnCancel=new Button(){Text="取消",AutoSize=true};btnCancel.Click+=(s,e)=>{dlg.DialogResult=DialogResult.Cancel;dlg.Close();};bar.Controls.Add(btnCancel);
+            var btnSelected=new Button(){Text="下载勾选",AutoSize=true};btnSelected.Click+=(s,e)=>{
+                var sel=new List<int>();for(int i=0;i<list.Items.Count;i++)if(list.GetItemChecked(i))sel.Add(idxs[i]);
+                if(sel.Count==0){MessageBox.Show("请至少勾选 1 条。");return;}
+                result=new Dictionary<string,object>(info);result["choice"]="selected";result["selected"]=sel;dlg.DialogResult=DialogResult.OK;dlg.Close();
+            };bar.Controls.Add(btnSelected);
+            if(hasCurrent){
+                var btnSingle=new Button(){Text="仅下载当前条",AutoSize=true};btnSingle.Click+=(s,e)=>{
+                    result=new Dictionary<string,object>(info);result["choice"]="single";dlg.DialogResult=DialogResult.OK;dlg.Close();
+                };bar.Controls.Add(btnSingle);
+            }
+            var btnNone=new Button(){Text="全不选",AutoSize=true};btnNone.Click+=(s,e)=>{for(int i=0;i<list.Items.Count;i++)list.SetItemChecked(i,false);};bar.Controls.Add(btnNone);
+            var btnAll=new Button(){Text="全选",AutoSize=true};btnAll.Click+=(s,e)=>{for(int i=0;i<list.Items.Count;i++)list.SetItemChecked(i,true);};bar.Controls.Add(btnAll);
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            return dlg.ShowDialog(owner)==DialogResult.OK?result:null;
+        }
+    }
 }

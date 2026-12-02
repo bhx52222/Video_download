@@ -93,13 +93,23 @@ def command(url, config, job=None):
     if lang in ('zh','en'):cmd+=['--lang',lang]
     if config.get('force'):cmd+=['--force']
     if config.get('redownload'):cmd+=['--redownload']
+    text_fmt=config.get('text_format','all')
+    if text_fmt in ('all','srt','md','txt','json'):cmd+=['--text-format',text_fmt]
+    frame_prec=config.get('frame_precision','standard')
+    if frame_prec in ('coarse','standard','fine','ultra'):cmd+=['--frame-precision',frame_prec]
+    slice_mode=config.get('slice_mode','none')
+    if slice_mode in ('range','fixed','scene','subtitle'):
+        cmd+=['--slice-mode',slice_mode]
+        if config.get('slice_ranges'):cmd+=['--slice-ranges',str(config['slice_ranges'])]
+        if config.get('slice_duration'):cmd+=['--slice-duration',str(config['slice_duration'])]
+        if config.get('slice_accurate'):cmd+=['--slice-accurate']
     return cmd
 
 def main():
     global child
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     config=json.load(sys.stdin)
-    if os.name == 'nt' and config.get('douyin_direct') is True:
+    if config.get('douyin_direct') is True:
         os.environ['SHIYING_DOUYIN_DIRECT']='1'
     if config.get('action')=='probe':return probe_action(config)
     if config.get('youtube_backend','core') not in ('core','auto','downie','aria2'):raise ValueError('无效 YouTube 下载方式')

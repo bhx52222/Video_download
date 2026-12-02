@@ -72,7 +72,15 @@ def parse_detail(data, video_id, max_res=1080):
                 choices.append((resolution, entry.get('bit_rate') or 0, url))
     if not choices:
         raise ValueError('未找到符合画质上限的抖音视频地址')
-    _, _, media = max(choices, key=lambda x: (x[0], x[1]))
+    choices.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    # Deduplicate candidate URLs while keeping highest resolution/bitrate first for CDN fallback.
+    fallback_urls = []
+    seen_urls = set()
+    for _, _, u in choices:
+        if u not in seen_urls:
+            seen_urls.add(u)
+            fallback_urls.append(u)
+    media = fallback_urls[0]
     author, stats = item.get('author') or {}, item.get('statistics') or {}
     ts = item.get('create_time')
     return {'id':video_id, 'title':item.get('desc') or video_id, 'uploader':author.get('nickname'),
@@ -80,7 +88,7 @@ def parse_detail(data, video_id, max_res=1080):
             'duration':(video.get('duration') or 0)/1000,
             'upload_date':datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).strftime('%Y%m%d') if isinstance(ts,(int,float)) and ts > 0 else None,
             'like_count':stats.get('digg_count'), 'comment_count':stats.get('comment_count'),
-            'extractor':'douyin-browser', '_vx_play_url':media, '_vx_referer':'https://www.douyin.com/'}
+            'extractor':'douyin-browser', '_vx_play_url':media, '_vx_play_urls':fallback_urls, '_vx_referer':'https://www.douyin.com/'}
 
 
 def video_id_from_url(url):

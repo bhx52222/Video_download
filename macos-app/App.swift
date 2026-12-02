@@ -4,10 +4,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     let input = NSTextView(), logView = NSTextView()
     let mode = NSPopUpButton(), cookie = NSPopUpButton(), language = NSPopUpButton(), quality = NSPopUpButton()
-    let youtubeBackend = NSPopUpButton()
+    let youtubeBackend = NSPopUpButton(), framePrecision = NSPopUpButton(), sliceMode = NSPopUpButton()
     var wxPanel: WxPanel?
     var handoffToken = ""
     let youtubeCookies = NSButton(checkboxWithTitle:"YouTube 优先使用登录态",target:nil,action:nil)
+    let douyinDirect = NSButton(checkboxWithTitle:"抖音直连（代理不可用时）",target:nil,action:nil)
     let redownload = NSButton(checkboxWithTitle:"重新下载媒体（旧文件备份）",target:nil,action:nil)
     let collect = NSButton(checkboxWithTitle:"收集复制的链接（不自动下载）",target:nil,action:nil)
     var clipboardTimer: Timer?
@@ -69,8 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         language.addItems(withTitles:["自动语种","中文","英文"])
         root.addArrangedSubview(row([label("处理方式"),mode,label("登录浏览器"),cookie,label("语种"),language]))
         quality.addItems(withTitles:["1080p","720p","2160p / 4K"])
-        root.addArrangedSubview(row([label("画质上限"),quality,youtubeCookies]))
+        framePrecision.addItems(withTitles:["标准抽帧 (15s)","粗略抽帧 (30s)","精细抽帧 (5s)","超精细 (2s)"])
+        sliceMode.addItems(withTitles:["不切片","定长切片 (60s)","按场景切片","按字幕语义切片"])
+        root.addArrangedSubview(row([label("画质上限"),quality,label("抽帧精度"),framePrecision,label("视频切片"),sliceMode]))
         collect.target=self;collect.action=#selector(toggleCollection)
+        root.addArrangedSubview(row([youtubeCookies,douyinDirect]))
         root.addArrangedSubview(row([fallback,force]))
         youtubeBackend.addItems(withTitles:["内核下载","失败后用 Downie 4","直接用 Downie 4"])
         root.addArrangedSubview(row([redownload,label("YouTube"),youtubeBackend]))
@@ -200,13 +204,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             chosen.append(selection)
         }
         handoffToken=UUID().uuidString
-        launch(["youtube_backend":["core","auto","downie"][youtubeBackend.indexOfSelectedItem],"handoff_token":handoffToken,"text":input.string,"folder":folder.path,"mode":mode.indexOfSelectedItem,"cookies":selectedCookies(),"language":["auto","zh","en"][language.indexOfSelectedItem],"tiktok":fallback.state == .on ? "tikwm" : "direct","force":force.state == .on,"redownload":redownload.state == .on,"max_res":[1080,720,2160][quality.indexOfSelectedItem],"youtube_cookies":youtubeCookies.state == .on,"playlists":chosen],probing:false,status:"正在处理…")
+        launch(["youtube_backend":["core","auto","downie"][youtubeBackend.indexOfSelectedItem],"handoff_token":handoffToken,"text":input.string,"folder":folder.path,"mode":mode.indexOfSelectedItem,"cookies":selectedCookies(),"language":["auto","zh","en"][language.indexOfSelectedItem],"tiktok":fallback.state == .on ? "tikwm" : "direct","force":force.state == .on,"redownload":redownload.state == .on,"max_res":[1080,720,2160][quality.indexOfSelectedItem],"youtube_cookies":youtubeCookies.state == .on,"douyin_direct":douyinDirect.state == .on,"frame_precision":["standard","coarse","fine","ultra"][framePrecision.indexOfSelectedItem],"slice_mode":["none","fixed","scene","subtitle"][sliceMode.indexOfSelectedItem],"playlists":chosen],probing:false,status:"正在处理…")
     }
     func launch(_ payload:[String:Any],probing isProbe:Bool,status text:String) {
         let python=Bundle.main.resourceURL!.appendingPathComponent("runtime/bin/python3")
         guard FileManager.default.isExecutableFile(atPath:python.path),let runner=Bundle.main.url(forResource:"runner",withExtension:"py") else {alert("处理环境不可用","安装包内运行环境缺失，请重新下载完整安装包。");return}
         let p=Process(), stdin=Pipe(), stdout=Pipe();p.executableURL=python;p.arguments=["-B","-u",runner.path]
-        var env=ProcessInfo.processInfo.environment;let home=FileManager.default.homeDirectoryForCurrentUser.path
+        var env=ProcessInfo.processInfo.environment
         env["PATH"]="/usr/bin:/bin:/usr/sbin:/sbin";env["PYTHONUNBUFFERED"]="1";env["PYTHONDONTWRITEBYTECODE"]="1";env["LANG"]="en_US.UTF-8"
         p.environment=env;p.standardInput=stdin;p.standardOutput=stdout;p.standardError=stdout
         outputPipe=stdout;cancelRequested=false;probing=isProbe;pendingOutput.removeAll()
