@@ -1,2 +1,3 @@
 # Minimal runtime. ASR engines are optional; see requirements-asr.txt.
 truststore>=0.10
+websockets>=15,<18

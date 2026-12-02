@@ -99,8 +99,10 @@ def main():
     global child
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     config=json.load(sys.stdin)
+    if os.name == 'nt' and config.get('douyin_direct') is True:
+        os.environ['SHIYING_DOUYIN_DIRECT']='1'
     if config.get('action')=='probe':return probe_action(config)
-    if config.get('youtube_backend','core') not in ('core','auto','downie','idm'):raise ValueError('无效 YouTube 下载方式')
+    if config.get('youtube_backend','core') not in ('core','auto','downie','aria2'):raise ValueError('无效 YouTube 下载方式')
     if config.get('tiktok','direct') not in ('direct','auto','tikwm'):raise ValueError('无效 TikTok 模式')
     if config.get('cookies','edge,chrome') not in ('edge,chrome','chrome,edge','edge','chrome','none'):raise ValueError('无效浏览器选项')
     queue=targets(config.get('text',''))
@@ -152,20 +154,22 @@ def main():
             ok+=done;failed+=len(chosen)-done
             continue
         backend=config.get('youtube_backend','core') if downie_bridge.youtube_url(url) else 'core'
-        code=1 if backend in ('downie','idm') else execute(command(url,config))
+        code=1 if backend in ('downie','aria2') else execute(command(url,config))
         if code==3:
-            # 这是列表而不是下载失败，转给 Downie/IDM 只会白等 10 分钟。
+            # 这是列表而不是下载失败，转给 Downie/aria2 只会白等 10 分钟。
             print('这个链接是列表或合集，没有转交外部下载器。',flush=True)
             backend='core'
-        if os.name == 'nt' and code and backend in ('auto','idm') and not cancelled:
-            import idm_bridge
+        if os.name == 'nt' and code and backend in ('auto','aria2') and not cancelled:
+            import aria2_bridge
             try:
-                media, metadata=idm_bridge.download(url,config,policy,lambda:cancelled,lambda m:print(m,flush=True))
+                media, metadata=aria2_bridge.download(url,config,policy,lambda:cancelled,lambda m:print(m,flush=True))
                 if media and not cancelled:
-                    cmd=command(str(media),config)+['--as','youtube','--source-url',url,'--title',metadata.get('title') or media.stem,'--channel','IDM 备用下载','--tool','IDM']
+                    cmd=command(str(media),config)+['--as','youtube','--source-url',url,'--title',metadata.get('title') or media.stem,'--channel','aria2 备用下载','--tool','aria2']
                     code=execute(cmd)
                     (media.parent/'source.json').write_text(json.dumps({'url':url,'status':'imported' if code==0 else 'import_failed'}),encoding='utf-8')
-            except Exception as e:print('IDM 未完成：'+str(e),flush=True)
+                    if code==0:
+                        media.unlink(missing_ok=True)
+            except Exception as e:print('aria2 未完成：'+str(e),flush=True)
         if os.name != 'nt' and code and backend in ('auto','downie') and not cancelled:
             token=config.get('handoff_token')
             if not token:

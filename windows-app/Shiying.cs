@@ -10,13 +10,13 @@ using System.Web.Script.Serialization;
 class Shiying : Form {
     TextBox input=new TextBox(), log=new TextBox(), folder=new TextBox();
     ComboBox mode=new ComboBox(), quality=new ComboBox(), cookies=new ComboBox(), strategy=new ComboBox(), language=new ComboBox();
-    CheckBox force=new CheckBox(), redownload=new CheckBox(), collect=new CheckBox(), tikwm=new CheckBox();
+    CheckBox force=new CheckBox(), redownload=new CheckBox(), collect=new CheckBox(), tikwm=new CheckBox(), douyinDirect=new CheckBox();
     Button start=new Button(), cancel=new Button(); Process running;
     string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"resources");
     JavaScriptSerializer json=new JavaScriptSerializer(); Timer clipboard=new Timer();string lastClipboard="";
     [STAThread] static void Main(){Application.EnableVisualStyles();Application.Run(new Shiying());}
     public Shiying(){
-        Text="拾影视频下载器 1.5.1 · Windows 测试版";Width=930;Height=790;
+        Text="拾影视频下载器 1.6.0 · Windows 测试版";Width=930;Height=790;
         var panel=new TableLayoutPanel(){Dock=DockStyle.Fill,ColumnCount=1,RowCount=8,Padding=new Padding(12)};Controls.Add(panel);
         panel.Controls.Add(new Label(){Text="粘贴单作品链接或分享文字。运行环境已内置；语音模型首次使用自动下载。",AutoSize=true});
         input.Multiline=true;input.ScrollBars=ScrollBars.Vertical;input.Dock=DockStyle.Fill;input.Height=150;panel.Controls.Add(input);
@@ -24,6 +24,7 @@ class Shiying : Form {
         AddButton(buttons,"粘贴链接",()=>{if(Clipboard.ContainsText())Append(Clipboard.GetText());});
         AddButton(buttons,"添加本地视频",()=>{using(var d=new OpenFileDialog(){Multiselect=true,Filter="视频/书签|*.mp4;*.mkv;*.webm;*.mov;*.webloc;*.url|所有文件|*.*"})if(d.ShowDialog()==DialogResult.OK)foreach(string f in d.FileNames)Append(f);});
         AddButton(buttons,"清空输入",()=>input.Clear());
+        AddButton(buttons,"平台与帮助",()=>MessageBox.Show("无需选择平台：粘贴抖音、B站、YouTube、快手、小红书、视频号分享链接等，拾影自动识别。视频号采集为试验功能；登录、验证码和平台变化可能影响下载。", "平台与帮助"));
         collect.Text="收集复制的链接";collect.AutoSize=true;buttons.Controls.Add(collect);
         clipboard.Interval=1000;clipboard.Tick+=(s,e)=>{try{if(collect.Checked && Clipboard.ContainsText()){string t=Clipboard.GetText();if(t!=lastClipboard){lastClipboard=t;foreach(string u in SafeLinks(t))Append(u);}}}catch{}};clipboard.Start();
         var path=new FlowLayoutPanel(){AutoSize=true,Dock=DockStyle.Fill};panel.Controls.Add(path);folder.Width=640;folder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"VideoExtract");path.Controls.Add(folder);
@@ -31,15 +32,16 @@ class Shiying : Form {
         AddButton(path,"打开结果",()=>{Directory.CreateDirectory(folder.Text);Process.Start("explorer.exe",Quote(folder.Text));});
         var opts=new FlowLayoutPanel(){AutoSize=true,Dock=DockStyle.Fill};panel.Controls.Add(opts);
         Setup(opts,mode,new[]{"仅下载","下载并转写","下载、转写和 OCR"});Setup(opts,quality,new[]{"720p","1080p","2160p"});quality.SelectedIndex=1;
-        Setup(opts,strategy,new[]{"内核下载","失败后用 IDM","直接用 IDM"});Setup(opts,cookies,new[]{"Edge、Chrome","Chrome、Edge","Edge","Chrome","不使用登录态"});Setup(opts,language,new[]{"自动语种","中文","英文"});
+        Setup(opts,strategy,new[]{"内核下载","失败后用 aria2","直接用 aria2"});Setup(opts,cookies,new[]{"Edge、Chrome","Chrome、Edge","Edge","Chrome","不使用登录态"});Setup(opts,language,new[]{"自动语种","中文","英文"});
         var flags=new FlowLayoutPanel(){AutoSize=true,Dock=DockStyle.Fill};panel.Controls.Add(flags);
         force.Text="重新处理";redownload.Text="重新下载并备份旧媒体";tikwm.Text="TikWM 第三方备用";
-        foreach(var c in new[]{force,redownload,tikwm}){c.AutoSize=true;flags.Controls.Add(c);}
+        douyinDirect.Text="抖音直连（代理不可用时）";
+        foreach(var c in new[]{force,redownload,tikwm,douyinDirect}){c.AutoSize=true;flags.Controls.Add(c);}
         start.Text="开始下载";start.Click+=async(s,e)=>await Run();flags.Controls.Add(start);cancel.Text="取消";cancel.Enabled=false;cancel.Click+=(s,e)=>Stop();flags.Controls.Add(cancel);
         AddButton(flags,"视频号采集（试验）",()=>new WxWindow(root).Show());
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Both;log.Dock=DockStyle.Fill;panel.Controls.Add(log);
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.RowStyles.Add(new RowStyle(SizeType.Absolute,150));for(int i=0;i<4;i++)panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        panel.Controls.Add(new Label(){Text="IDM 需自行安装授权；先解析媒体再交接，发送请求不算成功。取消不取消 IDM。",AutoSize=true});
+        panel.Controls.Add(new Label(){Text="自动识别抖音、视频号、B站等平台；aria2 免费内置，仅下载已解析的媒体。",AutoSize=true});
         FormClosing+=(s,e)=>{Stop();clipboard.Stop();};
     }
     static void Setup(Control p,ComboBox box,string[] items){box.DropDownStyle=ComboBoxStyle.DropDownList;box.Items.AddRange(items);box.SelectedIndex=0;box.Width=150;p.Controls.Add(box);}
@@ -64,7 +66,7 @@ class Shiying : Form {
     }
     async Task Run(){
         if(running!=null)return;log.Clear();
-        var payload=new Dictionary<string,object>{{"text",input.Text},{"folder",folder.Text},{"mode",mode.SelectedIndex},{"max_res",new[]{720,1080,2160}[quality.SelectedIndex]},{"cookies",new[]{"edge,chrome","chrome,edge","edge","chrome","none"}[cookies.SelectedIndex]},{"youtube_backend",new[]{"core","auto","idm"}[strategy.SelectedIndex]},{"language",new[]{"auto","zh","en"}[language.SelectedIndex]},{"force",force.Checked},{"redownload",redownload.Checked},{"tiktok",tikwm.Checked?"auto":"direct"}};
+        var payload=new Dictionary<string,object>{{"text",input.Text},{"folder",folder.Text},{"mode",mode.SelectedIndex},{"max_res",new[]{720,1080,2160}[quality.SelectedIndex]},{"cookies",new[]{"edge,chrome","chrome,edge","edge","chrome","none"}[cookies.SelectedIndex]},{"youtube_backend",new[]{"core","auto","aria2"}[strategy.SelectedIndex]},{"language",new[]{"auto","zh","en"}[language.SelectedIndex]},{"force",force.Checked},{"redownload",redownload.Checked},{"douyin_direct",douyinDirect.Checked},{"tiktok",tikwm.Checked?"auto":"direct"}};
         try{
             var psi=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-X utf8 -B -u "+Quote(Path.Combine(root,"runner.py"))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=root};
             psi.EnvironmentVariables["PYTHONUTF8"]="1";psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"]="1";
@@ -73,7 +75,7 @@ class Shiying : Form {
         }catch(Exception e){Print(e.Message);}finally{running=null;start.Enabled=true;cancel.Enabled=false;}
     }
     void Print(string s){if(s==null||IsDisposed)return;BeginInvoke(new Action(()=>log.AppendText(s+Environment.NewLine)));}
-    void Stop(){if(running==null)return;try{Process.Start(new ProcessStartInfo("taskkill.exe","/PID "+running.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true}).WaitForExit();Print("已取消拾影处理，IDM 下载可能继续。");}catch{}}
+    void Stop(){if(running==null)return;try{Process.Start(new ProcessStartInfo("taskkill.exe","/PID "+running.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true}).WaitForExit();Print("已取消拾影处理。");}catch{}}
 }
 class WxWindow:Form {
     string root;TextBox log=new TextBox();ComboBox history=new ComboBox();Process service;List<Dictionary<string,object>> items=new List<Dictionary<string,object>>();JavaScriptSerializer json=new JavaScriptSerializer();

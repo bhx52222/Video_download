@@ -1,0 +1,48 @@
+#!/bin/sh
+# Command-line access to the standalone macOS bundle, with no system Python.
+set -eu
+
+if [ -n "${SHIYING_APP:-}" ]; then
+    app=$SHIYING_APP
+else
+    app=
+    script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+    for candidate in \
+        "/Applications/拾影视频下载器-1.6.0独立版.app" \
+        "$HOME/Applications/拾影视频下载器-1.6.0独立版.app" \
+        "$script_dir/../outputs/拾影视频下载器-1.6.0独立版.app" \
+        "$HOME/Documents/GitHub/Video_download/outputs/拾影视频下载器-1.6.0独立版.app" \
+        "/Applications/拾影视频下载器-1.5.1独立版.app" \
+        "$HOME/Applications/拾影视频下载器-1.5.1独立版.app" \
+        "$script_dir/../outputs/拾影视频下载器-1.5.1独立版.app" \
+        "$HOME/Documents/GitHub/Video_download/outputs/拾影视频下载器-1.5.1独立版.app"
+    do
+        if [ -x "$candidate/Contents/Resources/runtime/bin/python3" ] && \
+           [ -f "$candidate/Contents/Resources/backend/vx.py" ]; then
+            app=$candidate
+            break
+        fi
+    done
+fi
+
+if [ -z "$app" ] || [ ! -x "$app/Contents/Resources/runtime/bin/python3" ] || \
+   [ ! -f "$app/Contents/Resources/backend/vx.py" ]; then
+    printf '%s\n' '未找到完整的拾影独立包。请设置 SHIYING_APP 为 .app 路径。' >&2
+    exit 2
+fi
+
+resources=$(CDPATH= cd -- "$app/Contents/Resources" && pwd)
+python="$resources/runtime/bin/python3"
+export PATH="$resources/tools:$resources/runtime/bin:/usr/bin:/bin:${PATH:-}"
+
+if [ "$(basename -- "$0")" = yt-dlp ]; then
+    exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH "$python" -I -B -m yt_dlp "$@"
+fi
+
+if [ "${1:-}" = --runtime-info ]; then
+    printf 'App: %s\nPython: %s\nCore: %s\n' "$app" "$python" "$resources/backend/vx.py"
+    exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH "$python" -I -B -c \
+        'import sys, yt_dlp; print("Python version:", sys.version.split()[0]); print("yt-dlp:", yt_dlp.version.__version__)'
+fi
+
+exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH "$python" -I -B "$resources/backend/vx.py" "$@"

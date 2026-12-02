@@ -1,6 +1,6 @@
-# 拾影 1.5.1 构建与验证
+# 拾影 1.6.0 构建与验证
 
-普通使用者下载 [Release](https://github.com/bhx52222/Video_download/releases/tag/v1.5.1) 安装包即可，无需配置开发环境；见 [安装说明](INSTALL-1.5.1.md)。以下要求仅适用于构建机。
+普通使用者下载 [Release](https://github.com/bhx52222/Video_download/releases) 安装包即可，无需配置开发环境；见 [安装说明](INSTALL-1.6.0.md)。以下要求仅适用于构建机。
 
 ## macOS
 
@@ -14,7 +14,7 @@
 python3 scripts/fetch_wx_helper.py
 python3 macos-app/check_backend.py
 python3 packaging/build_macos.py
-python3 packaging/verify_macos.py 'outputs/拾影视频下载器-1.5.1独立版.app'
+python3 packaging/verify_macos.py 'outputs/拾影视频下载器-1.6.0独立版.app'
 python3 scripts/run_tests.py
 ```
 
@@ -24,7 +24,7 @@ python3 scripts/run_tests.py
 
 GitHub Actions 的 **Windows standalone installer** 工作流在 Windows 构建机执行 `python packaging/build_windows.py`。支持从 main 手动运行，相关源码变化也会触发。
 
-产物 `outputs/Shiying-1.5.1-Windows-x64-Setup.exe` 包含运行环境和应用目录内的 Visual C++ DLL。工作流实际安装到新目录，再执行包内 `smoke_windows.py` 和 GUI 启动检查。最终用户不需要安装开发环境。
+产物 `outputs/Shiying-1.6.0-Windows-x64-Setup.exe` 包含运行环境和应用目录内的 Visual C++ DLL。工作流实际安装到新目录，再执行包内 `smoke_windows.py` 和 GUI 启动检查。最终用户不需要安装开发环境。
 
 ## 发布检查
 
@@ -32,4 +32,4 @@ GitHub Actions 的 **Windows standalone installer** 工作流在 Windows 构建�
 - 验证最终安装包，不把源码测试当成安装成功。
 - 分开记录本机实测、虚拟机实测、模拟分支和未完成事项。
 - 打包源码、安装说明、验收记录、依赖清单及 SHA-256，上传 Release 后核对远端摘要。
-- Apple 公证、Windows 发布者签名尚未配置；功能边界见 [验收说明](RELEASE-1.5.1.md)。
+- Apple 公证、Windows 发布者签名尚未配置；功能边界见 [验收说明](RELEASE-1.6.0.md)。

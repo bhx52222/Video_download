@@ -344,7 +344,7 @@ def build_meta(url, raw, platform, channel, engine_note=None):
         "capture": {
             "channel": channel,
             "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-            "tool": ("m.weibo.cn" if raw.get("extractor") == "weibo-mobile-api" else "yt-dlp"),
+            "tool": ({"weibo-mobile-api": "m.weibo.cn", "douyin-browser": "抖音浏览器解析"}.get(raw.get("extractor"), "yt-dlp")),
             "evidence": "一手",
         },
         "text": {
@@ -467,7 +467,7 @@ def download(url, outdir, browser, want_subs=True, max_res=1080, force_cookies=F
     log("不带 cookie 下载被拒，带上 cookie 再试一次", "↻")
     return attempt(browser, True)
 
-def download_direct(media_url, dest, referer=None, user_agent=None, allow_encrypted=False):
+def download_direct(media_url, dest, referer=None, user_agent=None, allow_encrypted=False, direct_network=False):
     """用已知直链下载视频文件。
 
     微博走的是移动端接口，元数据能拿到，但下载这步如果还交给 yt-dlp，
@@ -479,7 +479,10 @@ def download_direct(media_url, dest, referer=None, user_agent=None, allow_encryp
         "Referer": referer or "",
     })
     try:
-        with urllib.request.urlopen(req, timeout=120, context=TLS_CONTEXT) as r, open(dest, "wb") as f:
+        opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=TLS_CONTEXT))
+                  if direct_network else None)
+        response = opener.open(req, timeout=120) if opener else urllib.request.urlopen(req, timeout=120, context=TLS_CONTEXT)
+        with response as r, open(dest, "wb") as f:
             if r.headers.get("X-encflag") == "1" and not allow_encrypted:
                 dest.unlink(missing_ok=True)
                 return False, "媒体响应声明加密（X-encflag=1），需要对应作品的解码信息"
@@ -1645,8 +1648,19 @@ def process(url, args):
             raw, err = None, f"快手页面解析失败：{e}"
     elif platform == "tiktok" and backend == "tikwm":
         raw, err = None, None
+    elif platform == "douyin" and os.environ.get('SHIYING_DOUYIN_DIRECT') == '1':
+        raw, err = None, "已选择浏览器直连"
     else:
         raw, err = fetch_meta_cached(url, args.cookies, lib, refresh=args.refresh_meta)
+    if platform == "douyin" and raw is None:
+        log(("使用抖音直连" if os.environ.get('SHIYING_DOUYIN_DIRECT') == '1' else "抖音常规解析失败") + "，启动独立浏览器会话（不读取已登录浏览器数据）", "↻")
+        try:
+            from vx_douyin import fetch_douyin
+            raw, err = fetch_douyin(url, getattr(args, "max_res", 1080)), None
+            if raw.get('_vx_direct_network'):
+                log("已选择抖音直连，本次解析和下载不使用系统代理", "!")
+        except Exception as e:
+            err = f"抖音浏览器解析失败：{type(e).__name__}: {e}"
     if platform == "tiktok" and raw is None and backend in ("tikwm", "auto"):
         log("使用 TikWM 第三方解析：只发送作品链接，不发送浏览器 Cookie", "↻")
         try:
@@ -1764,7 +1778,7 @@ def process(url, args):
     force_ck = bool(raw.get("_vx_force_cookies"))
     if getattr(args, "download_only", False):
         pass
-    elif platform in ("instagram", "tiktok", "kuaishou") and not raw.get("subtitles") and not raw.get("automatic_captions"):
+    elif (platform in ("instagram", "tiktok", "kuaishou") or raw.get("extractor") == "douyin-browser") and not raw.get("subtitles") and not raw.get("automatic_captions"):
         (outdir / "media" / ".subs_fetched").write_text("metadata: no subtitle tracks", encoding="utf-8")
         log("元数据未列出字幕轨，下载后使用本地转写")
     else:
@@ -1777,12 +1791,13 @@ def process(url, args):
         if direct:
             log("用接口给的直链下载（yt-dlp 解析不了这条）…")
             dest = outdir / "media" / f"{meta['video_id']}.mp4"
-            okd, why = download_direct(direct, dest, referer=raw.get("_vx_referer") or url, user_agent=raw.get("_vx_user_agent"))
+            direct_options = {'direct_network': True} if raw.get('_vx_direct_network') else {}
+            okd, why = download_direct(direct, dest, referer=raw.get("_vx_referer") or url, user_agent=raw.get("_vx_user_agent"), **direct_options)
             if okd:
                 log(f"直链下载完成 {dest.name}")
             else:
                 log(f"直链下载失败：{why}", "!")
-                if raw.get("extractor") in ("tikwm", "kuaishou-public-page"):
+                if raw.get("extractor") in ("tikwm", "kuaishou-public-page", "douyin-browser"):
                     return "failed"
                 log("改试 yt-dlp", "↻")
         if find_media(outdir) is None:

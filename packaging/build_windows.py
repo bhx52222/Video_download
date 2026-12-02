@@ -34,12 +34,18 @@ provenance.append({'component':'Microsoft Visual C++ app-local CRT','version':cr
     'documentation':'https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute',
     'files':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in crt_files}})
 site=R/'runtime/Lib/site-packages'
-subprocess.run([sys.executable,'-m','pip','install','--target',str(site),'truststore','yt-dlp[default]','funasr','modelscope','faster-whisper','rapidocr-onnxruntime','pillow','srt','rich','tqdm','requests','soundfile'],check=True)
+subprocess.run([sys.executable,'-m','pip','install','--target',str(site),'truststore','websockets>=15,<18','yt-dlp[default]','funasr','modelscope','faster-whisper','rapidocr-onnxruntime','pillow','srt','rich','tqdm','requests','soundfile'],check=True)
 subprocess.run([sys.executable,'-m','pip','install','--upgrade','--target',str(site),'torch','torchaudio','--index-url','https://download.pytorch.org/whl/cpu'],check=True)
 shutil.copytree(ROOT/'macos-app/backend',R/'backend',dirs_exist_ok=True)
-for n in ('runner.py','downie_bridge.py','idm_bridge.py','wx_bridge.py'):
+for n in ('runner.py','downie_bridge.py','aria2_bridge.py','wx_bridge.py'):
     shutil.copy2(ROOT/'macos-app'/n,R/n)
 tools=R/'tools';tools.mkdir(exist_ok=True)
+aria=download('https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip','aria2-1.37.0-win-64bit-build1.zip')
+with zipfile.ZipFile(aria) as z:
+    for name in z.namelist():
+        if Path(name).name == 'aria2c.exe': (tools/'aria2c.exe').write_bytes(z.read(name))
+        if Path(name).name in ('COPYING','LICENSE.OpenSSL'):
+            (R/'licenses').mkdir(exist_ok=True); (R/'licenses'/('aria2-'+Path(name).name)).write_bytes(z.read(name))
 shutil.copy2(ROOT/'windows-app/visionocr.py',tools/'visionocr.py')
 ff=download('https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip','ffmpeg.zip')
 with zipfile.ZipFile(ff) as z:
