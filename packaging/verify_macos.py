@@ -6,7 +6,7 @@ R=a.app.resolve()/'Contents/Resources';py=R/'runtime/bin/python3';tools=R/'tools
 with tempfile.TemporaryDirectory(prefix='shiying-clean-') as td:
     home=Path(td);env={'HOME':td,'PATH':str(tools)+':/usr/bin:/bin','PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','LANG':'en_US.UTF-8'}
     def run(args,**kw):return subprocess.run(args,env=env,text=True,capture_output=True,check=True,**kw)
-    print(run([str(py),'-I','-B','-c','import sys,yt_dlp,funasr,parakeet_mlx;print(sys.executable)'],timeout=120).stdout,flush=True)
+    print(run([str(py),'-I','-B','-c','import sys,yt_dlp,funasr,torchaudio,parakeet_mlx;print(sys.executable)'],timeout=120).stdout,flush=True)
     for tool in ('ffmpeg','ffprobe','deno'):
         run([str(tools/tool),'--version' if tool=='deno' else '-version'],timeout=20)
     media=home/'test space.mp4'

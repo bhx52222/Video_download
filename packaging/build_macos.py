@@ -75,10 +75,16 @@ subprocess.run(['iconutil','-c','icns',str(icon/'App.iconset'),'-o',str(R/'App.i
 info={'CFBundleExecutable':'Shiying','CFBundleIdentifier':'local.beibei.shiying.standalone','CFBundleName':'拾影视频下载器','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.6.0','CFBundleVersion':'9','CFBundleIconFile':'App','LSMinimumSystemVersion':'14.0','NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication'}
 (APP/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 # Sign Mach-O objects individually inside-out, then the complete bundle.
+torch_lib=dest/'torch/lib'
 for p in sorted(R.rglob('*'),key=lambda p:len(p.parts),reverse=True):
     if not p.is_file() or p.is_symlink():continue
     with p.open('rb') as f:magic=f.read(4)
     if magic in (b'\xcf\xfa\xed\xfe',b'\xce\xfa\xed\xfe',b'\xca\xfe\xba\xbe'):
+        if torch_lib.is_dir():
+            deps=subprocess.check_output(['otool','-L',str(p)],text=True)
+            if '@rpath/libc10.dylib' in deps or '@rpath/libtorch' in deps:
+                rel_torch='@loader_path/'+os.path.relpath(torch_lib,p.parent)
+                subprocess.run(['install_name_tool','-add_rpath',rel_torch,str(p)],capture_output=True)
         identity=subprocess.check_output(['otool','-D',str(p)],text=True).splitlines()
         if len(identity)>1:
             subprocess.run(['install_name_tool','-id','@loader_path/'+p.name,str(p)],check=True,capture_output=True)
