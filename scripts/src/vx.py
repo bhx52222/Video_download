@@ -187,12 +187,20 @@ def throttle(url):
     _LAST_REQ[p] = time.monotonic()
 
 
+_FAILED_COOKIE_BROWSERS = set()
+
+
 def fetch_meta_multi(url, spec, attempts=4):
-    """按序试每个浏览器的 cookie。返回 (raw, err, 用了哪个浏览器)。"""
+    """按序试每个浏览器的 cookie，并记住同轮失效的 (平台, 浏览器)。返回 (raw, err, 用了哪个浏览器)。"""
     last = ""
+    plat = platform_of(url)
     cands = browser_list(spec)
-    if platform_of(url) in ("instagram", "tiktok"):
+    if plat in ("instagram", "tiktok"):
         cands = list(dict.fromkeys(["none"] + cands))
+    if len(cands) > 1:
+        active = [b for b in cands if b == "none" or (plat, b) not in _FAILED_COOKIE_BROWSERS]
+        if active:
+            cands = active
     for i, b in enumerate(cands):
         raw, err = fetch_meta(url, b, attempts=attempts if i == 0 else 2)
         if raw is not None:
@@ -203,6 +211,8 @@ def fetch_meta_multi(url, spec, attempts=4):
         # 只有在像是登录态问题时才换浏览器；限速换了也没用
         if not any(k in last.lower() for k in ("cookie", "log in", "logged-in", "login", "sign in", "403")):
             break
+        if b != "none":
+            _FAILED_COOKIE_BROWSERS.add((plat, b))
         if i + 1 < len(cands):
             log(f"{b} 的 cookie 不行，换 {cands[i+1]} 再试", "↻")
     return None, last, cands[0]
@@ -704,10 +714,16 @@ def _split_long(segs, max_sec=12.0, max_chars=45):
             cur += span
     return out
 
+_ASR_MODEL_CACHE = {}
+
+
 def asr_funasr(wav):
-    from funasr import AutoModel
-    model = AutoModel(model="paraformer-zh", vad_model="fsmn-vad",
-                      punc_model="ct-punc", disable_update=True, device="cpu")
+    model = _ASR_MODEL_CACHE.get("funasr")
+    if model is None:
+        from funasr import AutoModel
+        model = AutoModel(model="paraformer-zh", vad_model="fsmn-vad",
+                          punc_model="ct-punc", disable_update=True, device="cpu")
+        _ASR_MODEL_CACHE["funasr"] = model
     res = model.generate(input=str(wav), batch_size_s=300, sentence_timestamp=True)
     if not res:
         return []
@@ -745,12 +761,18 @@ def asr_funasr(wav):
 
 def asr_parakeet(wav):
     if os.name == "nt":
-        from faster_whisper import WhisperModel
-        model = WhisperModel("small", device="cpu", compute_type="int8")
+        model = _ASR_MODEL_CACHE.get("faster_whisper")
+        if model is None:
+            from faster_whisper import WhisperModel
+            model = WhisperModel("small", device="cpu", compute_type="int8")
+            _ASR_MODEL_CACHE["faster_whisper"] = model
         rows, _ = model.transcribe(str(wav), language="en", vad_filter=True)
         return [(float(s.start), float(s.end), s.text) for s in rows]
-    from parakeet_mlx import from_pretrained
-    model = from_pretrained("mlx-community/parakeet-tdt-0.6b-v2")
+    model = _ASR_MODEL_CACHE.get("parakeet")
+    if model is None:
+        from parakeet_mlx import from_pretrained
+        model = from_pretrained("mlx-community/parakeet-tdt-0.6b-v2")
+        _ASR_MODEL_CACHE["parakeet"] = model
     res = model.transcribe(str(wav))
     segs = []
     for s in getattr(res, "sentences", []) or []:
@@ -928,14 +950,29 @@ def has_hardsub(ocr_rows, min_ratio=0.5):
     hit = sum(1 for _, t in ocr_rows if len(t) >= HARDSUB_MIN_CHARS)
     return hit / max(len(ocr_rows), 1) >= min_ratio
 
-def merge_ocr(ocr_rows):
-    """连续相同文字合并成一段，得到近似的硬字幕时间轴。"""
-    segs, cur, start, last = [], None, None, None
+def _ocr_norm(txt):
+    return re.sub(r"[\s，。！？、；：,.!?;:'\"“”‘’()（）\[\]【】]+", "", txt or "")
+
+
+def merge_ocr(ocr_rows, similarity=0.85):
+    """连续相同或高度相似的硬字幕合并成一段，消除标点/单字抖动导致的重复句。"""
+    import difflib
+    segs, cur, cur_norm, start, last = [], None, "", None, None
     for t, txt in ocr_rows:
-        if txt != cur:
+        txt = (txt or "").strip()
+        norm = _ocr_norm(txt)
+        same = False
+        if cur and norm and cur_norm:
+            same = (norm == cur_norm) or (difflib.SequenceMatcher(None, cur_norm, norm).ratio() >= similarity)
+        elif not cur and not txt:
+            same = True
+        if same:
+            if cur and len(txt) > len(cur):
+                cur, cur_norm = txt, norm
+        else:
             if cur:
                 segs.append((start, t, cur))
-            cur, start = (txt or None), t
+            cur, cur_norm, start = (txt or None), norm, t
         last = t
     if cur:
         segs.append((start, last, cur))
@@ -1386,6 +1423,8 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
                 return finish_visual_pipeline(meta, outdir, video, args, lib, "ASR 没有产出文本")
             cps, uniq, problems = speech_quality(segs, meta.get("duration_sec"))
             write_srt(segs, final_srt)
+            # 转写成功后清理无压缩临时 WAV，释放磁盘空间
+            wav.unlink(missing_ok=True)
             has_ts = any(e > 0 for _, e, _ in segs)
             meta["text"].update(source="asr", engine=eng, has_timestamps=has_ts)
             if problems:
@@ -1485,6 +1524,22 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
                 meta["text"]["primary"] = "ocr"
                 meta["capture"]["evidence"] = "待核对"
                 meta["notes"] = (meta["notes"] + " 抽样 OCR 作为备选文本，需人工核对。").strip()
+    elif frame_pairs and meta["text"].get("quality") == "suspect":
+        # ASR 质量存疑（多为纯 BGM + 硬字幕），自动补跑一趟全帧 OCR，免人工重跑
+        log("ASR 质量存疑，自动启用画面 OCR 补救…", "↻")
+        rows = ocr_frames(frame_pairs, getattr(args, "ocr_roi", None))
+        status = ocr_status(rows)
+        meta["text"]["ocr_status"] = status
+        meta["text"]["ocr_chars"] = sum(len(t) for _, t in (rows or []))
+        if status == "recognized":
+            ocr_segs = merge_ocr(rows)
+            write_srt(ocr_segs, outdir / "subs" / "transcript_ocr.srt")
+            meta["text"]["primary"] = "ocr"
+            meta["capture"]["evidence"] = "待核对"
+            meta["notes"] = (meta["notes"] + " ASR 质量存疑，已自动补跑 OCR 并生成 transcript_ocr.srt，需人工核对。").strip()
+            log(f"自动 OCR 补救成功：{len(ocr_segs)} 段 → subs/transcript_ocr.srt", "✓")
+        else:
+            log(f"自动 OCR 补救状态：{status}，未产出有效硬字幕", "!")
     elif frame_pairs:
         probe = frame_pairs[:: max(1, len(frame_pairs) // 8)][:8]
         rows = ocr_frames(probe, getattr(args, "ocr_roi", None))
@@ -1496,9 +1551,10 @@ def finish_pipeline(url, meta, outdir, video, args, lib):
         meta["text"]["verification"] = "unreviewed"
         if meta["capture"].get("evidence") == "一手":
             meta["capture"]["evidence"] = "原始媒体一手；机器文本待核对"
-    if final_srt.exists():
-        _export_structured_text(final_srt, outdir, meta, args)
-    _maybe_slice_video(video, outdir, meta, args, srt_path=final_srt if final_srt.exists() else None)
+    export_src = (outdir / "subs" / "transcript_ocr.srt") if (meta["text"].get("primary") == "ocr" and (outdir / "subs" / "transcript_ocr.srt").exists()) else final_srt
+    if export_src.exists():
+        _export_structured_text(export_src, outdir, meta, args)
+    _maybe_slice_video(video, outdir, meta, args, srt_path=export_src if export_src.exists() else None)
     (outdir / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     append_index(lib, meta, outdir)
@@ -1736,19 +1792,27 @@ def process(url, args):
             raw, err = None, f"快手页面解析失败：{e}"
     elif platform == "tiktok" and backend == "tikwm":
         raw, err = None, None
-    elif platform == "douyin" and os.environ.get('SHIYING_DOUYIN_DIRECT') == '1':
-        raw, err = None, "已选择浏览器直连"
-    else:
-        raw, err = fetch_meta_cached(url, args.cookies, lib, refresh=args.refresh_meta)
-    if platform == "douyin" and raw is None:
-        log(("使用抖音直连" if os.environ.get('SHIYING_DOUYIN_DIRECT') == '1' else "抖音常规解析失败") + "，启动独立浏览器会话（不读取已登录浏览器数据）", "↻")
+    elif platform == "douyin":
+        # 抖音优先走独立无头浏览器（免 Cookie，避免 yt-dlp 频繁 403/Fresh cookies 白等）；
+        # 失败且非终端不可访问时，再回退 yt-dlp + 浏览器 Cookie 尝试。
+        direct_flag = os.environ.get('SHIYING_DOUYIN_DIRECT') == '1'
+        log(("使用抖音直连" if direct_flag else "抖音优先使用独立浏览器会话") + "（不读取已登录浏览器数据）", "↻")
+        terminal_err = False
         try:
-            from vx_douyin import fetch_douyin
+            from vx_douyin import fetch_douyin, _TerminalDouyinError
             raw, err = fetch_douyin(url, getattr(args, "max_res", 1080)), None
             if raw.get('_vx_direct_network'):
                 log("已选择抖音直连，本次解析和下载不使用系统代理", "!")
         except Exception as e:
-            err = f"抖音浏览器解析失败：{type(e).__name__}: {e}"
+            raw, err = None, f"抖音浏览器解析失败：{type(e).__name__}: {e}"
+            terminal_err = type(e).__name__ == "_TerminalDouyinError"
+        if raw is None and not direct_flag and not terminal_err and args.cookies != "none":
+            log("抖音浏览器解析未成功，回退 yt-dlp 尝试…", "↻")
+            raw, err2 = fetch_meta_cached(url, args.cookies, lib, refresh=args.refresh_meta)
+            if raw is None and err2:
+                err = f"{err}；yt-dlp 回退也失败：{err2}"
+    else:
+        raw, err = fetch_meta_cached(url, args.cookies, lib, refresh=args.refresh_meta)
     if platform == "tiktok" and raw is None and backend in ("tikwm", "auto"):
         log("使用 TikWM 第三方解析：只发送作品链接，不发送浏览器 Cookie", "↻")
         try:
@@ -1930,16 +1994,36 @@ def process(url, args):
                 log(f"图文视频合成完成：{dest_mp4.name}（{dest_mp4.stat().st_size/1048576:.1f} MB）", "✓")
             else:
                 log("图文视频合成失败，已保留全部原图与正文", "!")
+        note_ocr_lines = []
+        if not getattr(args, "download_only", False) and saved_paths:
+            log(f"对 {len(saved_paths)} 张图文原图执行全图 OCR…")
+            img_pairs = [(idx_i, p_img) for idx_i, p_img in enumerate(saved_paths, 1)]
+            ocr_rows = ocr_frames(img_pairs, roi="0,0,1,1")
+            ocr_st = ocr_status(ocr_rows)
+            meta["text"]["ocr_status"] = ocr_st
+            meta["text"]["ocr_chars"] = sum(len(t) for _, t in (ocr_rows or []))
+            if ocr_rows:
+                ocr_segs = []
+                for idx_i, txt in ocr_rows:
+                    if txt:
+                        note_ocr_lines.append(f"### 图 {idx_i:02d}\n\n{txt}\n")
+                        ocr_segs.append((float((idx_i - 1) * 3), float(idx_i * 3), f"[图{idx_i:02d}] {txt}"))
+                if ocr_segs:
+                    write_srt(ocr_segs, outdir / "subs" / "transcript_ocr.srt")
+                    write_srt(ocr_segs, outdir / "subs" / "transcript.srt")
+                    _export_structured_text(outdir / "subs" / "transcript.srt", outdir, meta, args)
+                    log(f"图文 OCR 完成：识别 {len(ocr_segs)}/{len(saved_paths)} 张图", "✓")
         note_text = (raw.get("title") or "").strip()
         extra_v = f"\n- 合成视频：`media/{note_video}`" if note_video else ""
+        ocr_section = ("\n## 图片文字识别（OCR）\n\n" + "\n".join(note_ocr_lines)) if note_ocr_lines else ""
         (outdir / "notes" / "note.md").write_text(
-            f"# {meta['title']}\n\n- 作者：{meta.get('uploader') or ''}\n- 来源：{url}\n- 图片：{len(saved)} 张（位于 `images/`）{extra_v}\n\n## 正文\n\n{note_text}\n",
+            f"# {meta['title']}\n\n- 作者：{meta.get('uploader') or ''}\n- 来源：{url}\n- 图片：{len(saved)} 张（位于 `images/`）{extra_v}\n\n## 正文\n\n{note_text}\n{ocr_section}",
             encoding="utf-8",
         )
         meta["images"] = saved
         if note_video:
             meta["note_video"] = note_video
-        meta["text"].update(source="note_desc", quality="ok", chars=len(note_text))
+        meta["text"].update(source="note_ocr" if note_ocr_lines else "note_desc", quality="unreviewed" if note_ocr_lines else "ok", chars=len(note_text) + sum(len(x) for x in note_ocr_lines))
         (outdir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         append_index(lib, meta, outdir)
         (outdir / ".done").write_text(datetime.now().isoformat(), encoding="utf-8")
@@ -2003,7 +2087,7 @@ def main():
     ap.add_argument("targets", nargs="*", help="链接或本地文件")
     ap.add_argument("-f", "--file", help="链接清单文件，一行一条")
     ap.add_argument("--lib", default=str(DEFAULT_LIB), help=f"媒体库根目录（默认 {DEFAULT_LIB}）")
-    ap.add_argument("--cookies", default="chrome,edge",
+    ap.add_argument("--cookies", default="edge,chrome",
                     help="cookie 来源浏览器，可给多个用逗号分隔按序尝试；none 为不带")
     ap.add_argument("--tiktok-backend", choices=["direct", "auto", "tikwm"], default="direct",
                     help="TikTok 路径：direct 直连；auto 失败后将链接交给第三方 TikWM；tikwm 直接使用第三方")

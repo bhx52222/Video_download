@@ -75,4 +75,27 @@ with tempfile.TemporaryDirectory() as td:
     clips_range = slice_video(video, root / "out_range", mode="range", ranges="00:01-00:03,00:03-00:05", accurate=True, srt_path=srt)
     assert len(clips_range) == 2 and all(c["accurate"] for c in clips_range)
 
-print("PASS 结构化文字导出、抽帧精细度控制与多模式真实视频切片")
+# 5. OCR 模糊去重与同轮失效 Cookie 记忆
+import vx
+merged = vx.merge_ocr([(0, "今天讲教培机构退费维权"), (3, "今天讲教培机构退费维权。"), (6, "今天讲教培机构退费维权！"), (10, "第二点看合同条款")])
+assert len(merged) == 2 and merged[0][2].endswith("。") or merged[0][2].endswith("！")
+assert merged[1][2] == "第二点看合同条款"
+
+vx._FAILED_COOKIE_BROWSERS.clear()
+calls = []
+def _fake_fetch(url, browser, attempts=4):
+    calls.append(browser)
+    if browser == "edge":
+        return None, "ERROR: Fresh cookies are needed"
+    return {"id": "BV1", "title": "ok"}, None
+
+from unittest.mock import patch
+with patch.object(vx, "fetch_meta", side_effect=_fake_fetch):
+    r1, _, b1 = vx.fetch_meta_multi("https://www.bilibili.com/video/BV1", "edge,chrome")
+    r2, _, b2 = vx.fetch_meta_multi("https://www.bilibili.com/video/BV2", "edge,chrome")
+assert r1 and r2 and b1 == "chrome" and b2 == "chrome"
+# 第二条同平台任务应直接跳过已失效的 edge
+assert calls == ["edge", "chrome", "chrome"], calls
+vx._FAILED_COOKIE_BROWSERS.clear()
+
+print("PASS 结构化文字导出、抽帧精细度控制、多模式真实视频切片、OCR 模糊去重与 Cookie 失效记忆")
