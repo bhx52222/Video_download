@@ -1876,28 +1876,74 @@ def process(url, args):
         img_dir.mkdir(parents=True, exist_ok=True)
         direct_options = {'direct_network': True} if raw.get('_vx_direct_network') else {}
         saved = []
+        saved_paths = []
         for idx_img, img_url in enumerate(raw["_vx_images"], 1):
             ext = ".webp" if ".webp" in img_url.lower() else (".png" if ".png" in img_url.lower() else ".jpg")
             dest_img = img_dir / f"{idx_img:02d}{ext}"
             ok_img, why_img = download_direct(img_url, dest_img, referer=raw.get("_vx_referer") or url, **direct_options)
             if ok_img:
+                # 尽量将 webp 转为通用 jpg，方便系统预览与后续合成
+                if dest_img.suffix.lower() == ".webp":
+                    jpg_img = dest_img.with_suffix(".jpg")
+                    conv = run(["ffmpeg", "-y", "-v", "error", "-i", str(dest_img), "-q:v", "2", str(jpg_img)])
+                    if conv.returncode == 0 and jpg_img.is_file() and jpg_img.stat().st_size > 0:
+                        dest_img.unlink(missing_ok=True)
+                        dest_img = jpg_img
                 saved.append(dest_img.name)
+                saved_paths.append(dest_img)
             else:
                 log(f"第 {idx_img} 张图片下载失败：{why_img}", "!")
         if not saved:
             log("抖音图文作品图片全部下载失败", "✗")
             return "failed"
+        note_video = None
+        if getattr(args, "note_to_video", False):
+            log("已勾选图文合成视频：正在用图片与配乐生成 MP4…")
+            concat_txt = img_dir / "_slides.txt"
+            lines = []
+            for p_img in saved_paths:
+                esc = str(p_img).replace("'", "'\\''")
+                lines.append(f"file '{esc}'\nduration 3.0\n")
+            if saved_paths:
+                esc_last = str(saved_paths[-1]).replace("'", "'\\''")
+                lines.append(f"file '{esc_last}'\n")
+            concat_txt.write_text("".join(lines), encoding="utf-8")
+            audio_file = None
+            if raw.get("_vx_music_url"):
+                cand_audio = outdir / "media" / "_note_music.mp3"
+                ok_a, _ = download_direct(raw["_vx_music_url"], cand_audio, referer=raw.get("_vx_referer") or url, **direct_options)
+                if ok_a and cand_audio.is_file() and cand_audio.stat().st_size > 0:
+                    audio_file = cand_audio
+            dest_mp4 = outdir / "media" / f"{meta['video_id']}.mp4"
+            vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p"
+            cmd = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt)]
+            if audio_file:
+                cmd += ["-i", str(audio_file), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-r", "25", "-vf", vf, "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(dest_mp4)]
+            else:
+                cmd += ["-c:v", "libx264", "-r", "25", "-vf", vf, "-movflags", "+faststart", str(dest_mp4)]
+            built = run(cmd)
+            concat_txt.unlink(missing_ok=True)
+            if audio_file:
+                audio_file.unlink(missing_ok=True)
+            if built.returncode == 0 and dest_mp4.is_file() and dest_mp4.stat().st_size > 0:
+                note_video = dest_mp4.name
+                log(f"图文视频合成完成：{dest_mp4.name}（{dest_mp4.stat().st_size/1048576:.1f} MB）", "✓")
+            else:
+                log("图文视频合成失败，已保留全部原图与正文", "!")
         note_text = (raw.get("title") or "").strip()
+        extra_v = f"\n- 合成视频：`media/{note_video}`" if note_video else ""
         (outdir / "notes" / "note.md").write_text(
-            f"# {meta['title']}\n\n- 作者：{meta.get('uploader') or ''}\n- 来源：{url}\n- 图片：{len(saved)} 张（位于 `images/`）\n\n## 正文\n\n{note_text}\n",
+            f"# {meta['title']}\n\n- 作者：{meta.get('uploader') or ''}\n- 来源：{url}\n- 图片：{len(saved)} 张（位于 `images/`）{extra_v}\n\n## 正文\n\n{note_text}\n",
             encoding="utf-8",
         )
         meta["images"] = saved
+        if note_video:
+            meta["note_video"] = note_video
         meta["text"].update(source="note_desc", quality="ok", chars=len(note_text))
         (outdir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         append_index(lib, meta, outdir)
         (outdir / ".done").write_text(datetime.now().isoformat(), encoding="utf-8")
-        log(f"抖音图文下载完成：{len(saved)} 张图片 + 正文 → {outdir}", "✓")
+        log(f"抖音图文下载完成：{len(saved)} 张图片 + 正文" + (f" + 合成视频 {note_video}" if note_video else "") + f" → {outdir}", "✓")
         return "ok"
     video = find_media(outdir)
     if video is not None:
@@ -2011,6 +2057,7 @@ def main():
     ap.add_argument("--slice-max-sec", type=float, default=120.0, help="scene/subtitle 模式最长切片时长（秒）")
     ap.add_argument("--slice-pause", type=float, default=2.0, help="subtitle 模式句间停顿切分阈值（秒）")
     ap.add_argument("--slice-accurate", action="store_true", help="使用帧级重编码精准切片（默认无损快切）")
+    ap.add_argument("--note-to-video", action="store_true", help="将抖音图文作品的图片与配乐合成为 MP4 视频（可选）")
     ap.add_argument("--playlist-show", action="store_true", help="只列出播放列表或合集的标题清单，不下载")
     ap.add_argument("--playlist", metavar="all|1,3-5",
                     help="按列表下载：all 或序号。序号命名、写 index.csv、断点续跑；选中 5 条及以上走批量档")

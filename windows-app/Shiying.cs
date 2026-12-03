@@ -306,6 +306,7 @@ class Shiying : Form {
     bool advExpanded = false;
     CheckBox youtubeCookies = new CheckBox();
     CheckBox douyinDirect = new CheckBox();
+    CheckBox noteToVideo = new CheckBox();
     CheckBox fallback = new CheckBox();
     CheckBox force = new CheckBox();
     CheckBox redownload = new CheckBox();
@@ -605,9 +606,12 @@ class Shiying : Form {
         advRow3.Controls.Add(MakeFieldLabel("抖音 / TikTok"));
         SetupCheck(douyinDirect, "抖音直连（绕过代理）");
         douyinDirect.Margin = new Padding(0, 4, 14, 0);
+        SetupCheck(noteToVideo, "抖音图文合成 MP4");
+        noteToVideo.Margin = new Padding(0, 4, 14, 0);
         SetupCheck(fallback, "TikTok 备用解析 (TikWM)");
         fallback.Margin = new Padding(0, 4, 0, 0);
         advRow3.Controls.Add(douyinDirect);
+        advRow3.Controls.Add(noteToVideo);
         advRow3.Controls.Add(fallback);
         advGrid.Controls.Add(advRow3, 0, 2);
 
@@ -1072,6 +1076,7 @@ class Shiying : Form {
         basePayload["force"] = force.Checked;
         basePayload["redownload"] = redownload.Checked;
         basePayload["douyin_direct"] = douyinDirect.Checked;
+        basePayload["note_to_video"] = noteToVideo.Checked;
         basePayload["tiktok"] = fallback.Checked ? "tikwm" : "direct";
         basePayload["frame_precision"] = new string[] { "standard", "coarse", "fine", "ultra" }[framePrecision.SelectedIndex];
         basePayload["slice_mode"] = computedSlice;

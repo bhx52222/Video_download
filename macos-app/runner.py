@@ -103,6 +103,7 @@ def command(url, config, job=None):
         if config.get('slice_ranges'):cmd+=['--slice-ranges',str(config['slice_ranges'])]
         if config.get('slice_duration'):cmd+=['--slice-duration',str(config['slice_duration'])]
         if config.get('slice_accurate'):cmd+=['--slice-accurate']
+    if config.get('note_to_video'):cmd+=['--note-to-video']
     return cmd
 
 def main():

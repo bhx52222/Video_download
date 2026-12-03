@@ -113,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var advExpanded = false
     let youtubeCookies = NSButton(checkboxWithTitle: "YouTube 优先使用登录态", target: nil, action: nil)
     let douyinDirect = NSButton(checkboxWithTitle: "抖音直连（绕过代理）", target: nil, action: nil)
+    let noteToVideo = NSButton(checkboxWithTitle: "抖音图文合成 MP4", target: nil, action: nil)
     let fallback = NSButton(checkboxWithTitle: "TikTok 备用解析 (TikWM)", target: nil, action: nil)
     let force = NSButton(checkboxWithTitle: "重跑文字 / 抽帧 / 切片", target: nil, action: nil)
     let redownload = NSButton(checkboxWithTitle: "重下视频（旧文件备份）", target: nil, action: nil)
@@ -330,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         youtubeBackend.addItems(withTitles: ["内核下载", "失败后用 Downie 4", "直接用 Downie 4"])
         let advRow1 = row([label("登录浏览器", size: 12, muted: true), cookie, force, redownload])
         let advRow2 = row([label("YouTube", size: 12, muted: true), youtubeBackend, youtubeCookies])
-        let advRow3 = row([label("抖音 / TikTok", size: 12, muted: true), douyinDirect, fallback])
+        let advRow3 = row([label("抖音 / TikTok", size: 12, muted: true), douyinDirect, noteToVideo, fallback])
         let advRow4 = row([label("微信视频号", size: 12, muted: true), button("打开视频号采集窗口（试验）…", #selector(showWx)), label("需分享链接与元宝登录态", size: 11, muted: true)])
         let advStack = NSStackView(views: [advRow1, advRow2, advRow3, advRow4])
         advStack.orientation = .vertical
@@ -653,6 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "cookies": selectedCookies(),
             "youtube_cookies": youtubeCookies.state == .on,
             "douyin_direct": douyinDirect.state == .on,
+            "note_to_video": noteToVideo.state == .on,
         ], probing: true, status: "正在检查列表…")
     }
 
@@ -684,6 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "max_res": [1080, 720, 2160][quality.indexOfSelectedItem],
             "youtube_cookies": youtubeCookies.state == .on,
             "douyin_direct": douyinDirect.state == .on,
+            "note_to_video": noteToVideo.state == .on,
             "frame_precision": ["standard", "coarse", "fine", "ultra"][framePrecision.indexOfSelectedItem],
             "slice_mode": computedSliceMode(),
             "playlists": chosen,

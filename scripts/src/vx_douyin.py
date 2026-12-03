@@ -111,6 +111,14 @@ def parse_detail(data, video_id, max_res=1080):
     if images:
         base_meta['_vx_images'] = images
         base_meta['_vx_is_note'] = True
+        audio_hosts = ('douyinstatic.com', 'douyinvod.com', 'snssdk.com', 'byteimg.com', 'ibytedtos.com')
+        music_candidates = ((item.get('music') or {}).get('play_url') or {}).get('url_list') or (video.get('play_addr') or {}).get('url_list') or []
+        for mu in music_candidates:
+            mp = urlsplit(mu)
+            mh = (mp.hostname or '').lower()
+            if mp.scheme == 'https' and not mp.username and mp.port in (None, 443) and any(mh == d or mh.endswith('.' + d) for d in audio_hosts):
+                base_meta['_vx_music_url'] = mu
+                break
         return base_meta
 
     if item.get('images'):
