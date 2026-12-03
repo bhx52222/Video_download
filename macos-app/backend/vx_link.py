@@ -137,7 +137,7 @@ def video_id_of(url, platform):
         m = re.search(r"/(BV[0-9A-Za-z]{10})", path)
         return m.group(1) if m else None
     if platform == "douyin":
-        m = re.search(r"/video/(\d+)", path)
+        m = re.search(r"/(?:share/)?(?:video|note)/(\d+)", path)
         if m:
             return m.group(1)
         # 「精选」页的形态：/jingxuan?modal_id=7681863407733165321
@@ -198,8 +198,12 @@ def canonical_url(url, platform, video_id):
     后者才是能继续诊断的状态。"""
     if not video_id:
         return url
-    if platform == "douyin" and "/video/" not in urlsplit(url).path:
-        return f"https://www.douyin.com/video/{video_id}"
+    if platform == "douyin":
+        u = urlsplit(url)
+        if "/note/" in u.path:
+            return f"https://www.douyin.com/note/{video_id}"
+        if "/video/" not in u.path or (u.hostname or "").lower().endswith("iesdouyin.com"):
+            return f"https://www.douyin.com/video/{video_id}"
     return url
 
 

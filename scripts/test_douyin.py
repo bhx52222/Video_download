@@ -24,12 +24,16 @@ except _TerminalDouyinError as e:
 else:
  raise AssertionError('expected terminal error for filtered detail')
 
+# 图文作品应提取安全原图列表；无合法图片时触发终端异常
+note_ok = parse_detail({'aweme_detail': {'aweme_id': '123', 'desc': '图文测试', 'images': [{'url_list': ['https://p3-sign.douyinpic.com/img1.jpeg']}], 'video': {}}}, '123', 1080)
+assert note_ok['_vx_is_note'] and note_ok['_vx_images'] == ['https://p3-sign.douyinpic.com/img1.jpeg']
+
 try:
- parse_detail({'aweme_detail': {'aweme_id': '123', 'images': [{'url_list': ['https://example.com/1.jpg']}], 'video': {}}}, '123', 1080)
+ parse_detail({'aweme_detail': {'aweme_id': '123', 'images': [{'url_list': ['https://evil.example/1.jpg']}], 'video': {}}}, '123', 1080)
 except _TerminalDouyinError as e:
  assert '图文' in str(e)
 else:
- raise AssertionError('expected terminal error for image note')
+ raise AssertionError('expected terminal error for unsafe image note')
 
 # 标准链接、移动链接、图文路径、精选 modal_id 与非法域名/参数
 assert video_id_from_url('https://www.iesdouyin.com/share/video/123/?foo=bar') == '123'

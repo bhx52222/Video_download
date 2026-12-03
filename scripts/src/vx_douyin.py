@@ -54,8 +54,20 @@ def parse_detail(data, video_id, max_res=1080):
     if str(item.get('aweme_id')) != video_id:
         raise ValueError('抖音返回的作品 ID 不匹配')
     video = item.get('video') or {}
-    if not (video.get('bit_rate') or []) and item.get('images'):
-        raise _TerminalDouyinError('该抖音作品为图文内容，没有可下载的视频流')
+    author, stats = item.get('author') or {}, item.get('statistics') or {}
+    ts = item.get('create_time')
+    base_meta = {
+        'id': video_id,
+        'title': item.get('desc') or video_id,
+        'uploader': author.get('nickname'),
+        'uploader_id': author.get('unique_id') or author.get('short_id'),
+        'duration': (video.get('duration') or 0) / 1000,
+        'upload_date': datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).strftime('%Y%m%d') if isinstance(ts, (int, float)) and ts > 0 else None,
+        'like_count': stats.get('digg_count'),
+        'comment_count': stats.get('comment_count'),
+        'extractor': 'douyin-browser',
+        '_vx_referer': 'https://www.douyin.com/',
+    }
     choices = []
     for entry in video.get('bit_rate') or []:
         addr = entry.get('play_addr') or {}
@@ -70,25 +82,40 @@ def parse_detail(data, video_id, max_res=1080):
             host = p.hostname or ''
             if p.scheme == 'https' and not p.username and p.port in (None, 443) and (host == 'douyinvod.com' or host.endswith('.douyinvod.com')):
                 choices.append((resolution, entry.get('bit_rate') or 0, url))
-    if not choices:
-        raise ValueError('未找到符合画质上限的抖音视频地址')
-    choices.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    # Deduplicate candidate URLs while keeping highest resolution/bitrate first for CDN fallback.
-    fallback_urls = []
-    seen_urls = set()
-    for _, _, u in choices:
-        if u not in seen_urls:
-            seen_urls.add(u)
-            fallback_urls.append(u)
-    media = fallback_urls[0]
-    author, stats = item.get('author') or {}, item.get('statistics') or {}
-    ts = item.get('create_time')
-    return {'id':video_id, 'title':item.get('desc') or video_id, 'uploader':author.get('nickname'),
-            'uploader_id':author.get('unique_id') or author.get('short_id'),
-            'duration':(video.get('duration') or 0)/1000,
-            'upload_date':datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).strftime('%Y%m%d') if isinstance(ts,(int,float)) and ts > 0 else None,
-            'like_count':stats.get('digg_count'), 'comment_count':stats.get('comment_count'),
-            'extractor':'douyin-browser', '_vx_play_url':media, '_vx_play_urls':fallback_urls, '_vx_referer':'https://www.douyin.com/'}
+    if choices:
+        choices.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        fallback_urls = []
+        seen_urls = set()
+        for _, _, u in choices:
+            if u not in seen_urls:
+                seen_urls.add(u)
+                fallback_urls.append(u)
+        base_meta['_vx_play_url'] = fallback_urls[0]
+        base_meta['_vx_play_urls'] = fallback_urls
+        return base_meta
+
+    # 图文作品：提取安全域名下的原图列表
+    img_hosts = ('douyinpic.com', 'byteimg.com', 'snssdk.com', 'ibytedtos.com', 'toutiaoimg.com')
+    images = []
+    for img in item.get('images') or []:
+        candidates = []
+        for u in img.get('url_list') or []:
+            p = urlsplit(u)
+            h = (p.hostname or '').lower()
+            if p.scheme == 'https' and not p.username and p.port in (None, 443) and any(h == d or h.endswith('.' + d) for d in img_hosts):
+                candidates.append(u)
+        if candidates:
+            # Prefer non-heic/jpeg/webp URLs when available.
+            best = next((u for u in candidates if '.jpeg' in u or '.jpg' in u or '.png' in u or '.webp' in u), candidates[0])
+            images.append(best)
+    if images:
+        base_meta['_vx_images'] = images
+        base_meta['_vx_is_note'] = True
+        return base_meta
+
+    if item.get('images'):
+        raise _TerminalDouyinError('该抖音图文作品未找到可下载的安全图片地址')
+    raise ValueError('未找到符合画质上限的抖音视频地址')
 
 
 def video_id_from_url(url):
@@ -182,7 +209,8 @@ def fetch_douyin(url, max_res=1080, timeout=60):
                     return seq
                 send('Network.enable', {'maxTotalBufferSize': 20000000, 'maxResourceBufferSize': 10000000})
                 send('Page.enable')
-                send('Page.navigate', {'url':'https://www.douyin.com/video/'+video_id})
+                # /video/<id> triggers /aweme/v1/web/aweme/detail/ for both video and image-note items.
+                send('Page.navigate', {'url': f'https://www.douyin.com/video/{video_id}'})
                 pending, bodies = set(), set()
                 while time.monotonic() < deadline:
                     try: event = json.loads(ws.recv(timeout=max(.1, deadline-time.monotonic())))

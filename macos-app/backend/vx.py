@@ -38,14 +38,14 @@ VXHOME = Path(os.environ.get("VX_HOME", str(Path.home() / ".vx")))
 DEFAULT_LIB = Path(os.environ.get("VX_LIB", str(Path.home() / "VideoExtract")))
 VISIONOCR = Path(os.environ.get("VX_BIN", str(VXHOME / "bin"))) / ("visionocr.py" if os.name == "nt" else "visionocr")
 
-CN_HOSTS = ("douyin.com", "bilibili.com", "b23.tv", "xiaohongshu.com", "xhslink",
+CN_HOSTS = ("douyin.com", "iesdouyin.com", "bilibili.com", "b23.tv", "xiaohongshu.com", "xhslink",
             "kuaishou.com", "weibo.c", "ixigua.com", "zhihu.com", "qq.com",
             "iqiyi.com", "youku.com")
 
 PLATFORM_MAP = {
     "youtube.com": "youtube", "youtu.be": "youtube",
     "bilibili.com": "bilibili", "b23.tv": "bilibili",
-    "douyin.com": "douyin", "kuaishou.com": "kuaishou",
+    "douyin.com": "douyin", "iesdouyin.com": "douyin", "kuaishou.com": "kuaishou",
     "xiaohongshu.com": "xiaohongshu", "xhslink.com": "xiaohongshu",
     "weibo.com": "weibo", "weibo.cn": "weibo", "ixigua.com": "xigua", "zhihu.com": "zhihu",
     "v.qq.com": "tencent", "iqiyi.com": "iqiyi", "youku.com": "youku",
@@ -1871,6 +1871,34 @@ def process(url, args):
         log("元数据未列出字幕轨，下载后使用本地转写")
     else:
         ensure_subs(url, outdir, br, force_cookies=force_ck)
+    if raw.get("_vx_images"):
+        img_dir = outdir / "images"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        direct_options = {'direct_network': True} if raw.get('_vx_direct_network') else {}
+        saved = []
+        for idx_img, img_url in enumerate(raw["_vx_images"], 1):
+            ext = ".webp" if ".webp" in img_url.lower() else (".png" if ".png" in img_url.lower() else ".jpg")
+            dest_img = img_dir / f"{idx_img:02d}{ext}"
+            ok_img, why_img = download_direct(img_url, dest_img, referer=raw.get("_vx_referer") or url, **direct_options)
+            if ok_img:
+                saved.append(dest_img.name)
+            else:
+                log(f"第 {idx_img} 张图片下载失败：{why_img}", "!")
+        if not saved:
+            log("抖音图文作品图片全部下载失败", "✗")
+            return "failed"
+        note_text = (raw.get("title") or "").strip()
+        (outdir / "notes" / "note.md").write_text(
+            f"# {meta['title']}\n\n- 作者：{meta.get('uploader') or ''}\n- 来源：{url}\n- 图片：{len(saved)} 张（位于 `images/`）\n\n## 正文\n\n{note_text}\n",
+            encoding="utf-8",
+        )
+        meta["images"] = saved
+        meta["text"].update(source="note_desc", quality="ok", chars=len(note_text))
+        (outdir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        append_index(lib, meta, outdir)
+        (outdir / ".done").write_text(datetime.now().isoformat(), encoding="utf-8")
+        log(f"抖音图文下载完成：{len(saved)} 张图片 + 正文 → {outdir}", "✓")
+        return "ok"
     video = find_media(outdir)
     if video is not None:
         log("复用已有媒体；本次不重新下载", "↷")
